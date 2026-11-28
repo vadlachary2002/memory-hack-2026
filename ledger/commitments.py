@@ -137,6 +137,10 @@ def _moment(value: object) -> tuple[datetime, bool] | None:
         return None
 
 
+def looks_like_travel(text: str) -> bool:
+    return _is_travel(text)
+
+
 def _is_travel(text: str) -> bool:
     return bool(TRAVEL_WORDS.search(text) or FLIGHT_CODE.search(text))
 

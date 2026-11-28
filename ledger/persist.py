@@ -24,6 +24,7 @@ GENERIC_TOPIC_WORDS = frozenset(
     "calendar starts ends called moved booked cancelled canceled rescheduled scheduled shifted appointment fyi team ticket reminder".split()
 )
 HAS_DIGIT = re.compile(r"\d")
+CAPITALISED_WORD_AFTER_SPACE = re.compile(r"(?<=\s)[A-Z][A-Za-z'’]+")
 
 
 def encode_attr_key(kind: AttrKind | None, key: str | None) -> str | None:
@@ -37,6 +38,10 @@ def decode_attr_key(attr_key: str | None) -> tuple[str, str]:
         return "", ""
     kind, _, key = attr_key.partition(ATTR_KEY_SEPARATOR)
     return kind, key
+
+
+def _without_proper_nouns(text: str) -> str:
+    return CAPITALISED_WORD_AFTER_SPACE.sub(" ", text)
 
 
 def topic_tokens(text: str) -> set[str]:
@@ -122,7 +127,10 @@ class FactWriter:
         if candidate.attr_kind is AttrKind.CANCELLATION:
             return old_kind in CLOSABLE_BY_CANCELLATION and overlap >= CANCELLATION_MIN_OVERLAP
         if candidate.attr_kind in TOPIC_SUPERSEDED_KINDS and old_kind is candidate.attr_kind:
-            return overlap >= MIN_SUPERSEDE_TOKEN_OVERLAP
+            shared_common_words = topic_tokens(_without_proper_nouns(candidate.object_text)) & topic_tokens(
+                f"{_without_proper_nouns(old_fact['object_text'])} {old_key}"
+            )
+            return len(shared_common_words) >= MIN_SUPERSEDE_TOKEN_OVERLAP
         return False
 
     def _close_by_attr_key(self, attr_key_suffix: str, session_id: int) -> None:

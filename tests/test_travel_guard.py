@@ -154,6 +154,16 @@ class TravelGuardInLiveLoopTest(unittest.TestCase):
         self.assertEqual(requests, [])
         self.assertEqual([step["step"] for step in result["trace"] if step["step"] == "blocked"], ["blocked"])
 
+    def test_a_flight_stored_as_a_plain_attribute_still_blocks_the_evening(self) -> None:
+        message = "IndiGo 6E 2134, Friday 13th Nov, 6:15 pm from BLR."
+        plain_attribute = {
+            "predicate": "attribute", "subject": "user", "object": "IndiGo 6E 2134, Friday 13th Nov, 6:15 pm from BLR",
+            "quote": message, "tier": "durable", "key": "jaipur_flight_details",
+        }
+        requests, result = self._run(plain_attribute, message, {"title": "Gym", "start": "2026-11-13T19:00:00+05:30", "end": "2026-11-13T20:00:00+05:30"})
+        self.assertEqual(requests, [])
+        self.assertTrue(any(step["step"] == "blocked" for step in result["trace"]))
+
     def test_a_relative_departure_is_resolved_from_the_day_it_was_said(self) -> None:
         message = "I fly to Delhi tomorrow at 7 am."
         requests, _ = self._run(self._flight("fly to Delhi tomorrow at 7 am", message), message, {"title": "Gym", "start": "2026-11-04T18:00:00+05:30", "end": "2026-11-04T19:00:00+05:30"})

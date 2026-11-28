@@ -324,14 +324,14 @@ curl localhost:8000/health
 **Check it**
 
 ```bash
-python -m pytest                                    # unit tests, no key or network
+python3 -m unittest discover tests                  # unit tests, no key or network
 python3 scripts/smoke_test.py                       # kit smoke test
 python3 scripts/check_submission.py . --live http://localhost:8000
 python -m tools.check_container_forget              # forgotten name must be gone from the container's database bytes
 python -m tools.scrub_keys --check                  # no keys in prompt_history/
 ```
 
-**Libraries:** Python standard library only (`sqlite3`, `http.server`, `urllib`, `re`, `hashlib`, `dataclasses`). `requirements.txt` has no dependencies. `pytest` is used for the tests only.
+**Libraries:** Python standard library only (`sqlite3`, `http.server`, `urllib`, `re`, `hashlib`, `dataclasses`). `requirements.txt` has no dependencies. The tests use the standard library `unittest`, so nothing extra is installed.
 
 **Models and APIs:** every runtime model call goes through `OPENAI_BASE_URL` / `OPENAI_API_KEY` (Chat Completions) to `deepseek/deepseek-v4.1-flash` and nothing else. The request asks for reasoning effort `none`. `z-ai/glm-5.3` is used only by the kit's local LLM judge during development. No embeddings, no vector database, no remote service, no agent-memory product.
 

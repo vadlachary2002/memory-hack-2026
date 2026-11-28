@@ -85,6 +85,19 @@ class AppointmentTest(SupersessionRig):
         self.write(self.appointment("Dentist moved to Friday 6 Nov 6 pm", "dentist_visit"), at=DAY_TWO)
         self.assertEqual(self.live("attribute"), ["Dentist moved to Friday 6 Nov 6 pm"])
 
+    def test_two_appointments_that_only_share_a_place_name_do_not_replace_each_other(self) -> None:
+        self.write(self.appointment("My cousin Priya's engagement is on Saturday, 14th November in Jaipur.", "priya_engagement"))
+        self.write(self.appointment("Booked my flight for Jaipur.", "jaipur_flight"), at=DAY_TWO)
+        self.assertCountEqual(
+            self.live("attribute"),
+            ["My cousin Priya's engagement is on Saturday, 14th November in Jaipur.", "Booked my flight for Jaipur."],
+        )
+
+    def test_a_reschedule_still_replaces_when_the_shared_word_is_a_common_noun(self) -> None:
+        self.write(self.appointment("Dentist appointment with Dr. Shah on Thursday 5 Nov at 5 pm", "dentist"))
+        self.write(self.appointment("Moved my dentist appointment to Friday 6 Nov at 6 pm", "dentist_visit"), at=DAY_TWO)
+        self.assertEqual(self.live("attribute"), ["Moved my dentist appointment to Friday 6 Nov at 6 pm"])
+
     def test_unrelated_appointments_stay_live_side_by_side(self) -> None:
         self.write(self.appointment("Dentist Friday 6 Nov 6 pm", "dentist"))
         self.write(self.appointment("Badminton Tuesday 7:30 pm", "badminton"), at=DAY_TWO)

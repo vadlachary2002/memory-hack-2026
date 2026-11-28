@@ -9,7 +9,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .commitments import travel_plans
+from .commitments import looks_like_travel, travel_plans
 from .confidential import name_tokens, private_facts, user_name_tokens
 from .constants import USER_ENTITY_ID, AttrKind, LlmPurpose
 from .llm import CallBudget, LlmClient, parse_json_object
@@ -218,12 +218,16 @@ class Actor:
         return rules
 
     def _commitment_facts(self) -> list[sqlite3.Row]:
-        facts = []
+        commitments, travel = [], []
         for fact in self.store.live_facts():
             kind, _ = decode_attr_key(fact["attr_key"])
-            if kind in COMMITMENT_KINDS and fact["subject_entity_id"] == USER_ENTITY_ID:
-                facts.append(fact)
-        return facts[-MAX_COMMITMENT_LINES:]
+            if fact["subject_entity_id"] != USER_ENTITY_ID:
+                continue
+            if kind in COMMITMENT_KINDS:
+                commitments.append(fact)
+            elif looks_like_travel(f"{fact['quote']} {fact['object_text']}"):
+                travel.append(fact)
+        return commitments[-MAX_COMMITMENT_LINES:] + travel[-MAX_COMMITMENT_LINES:]
 
     def _commitment_lines(self) -> list[str]:
         return [self._commitment_line(fact) for fact in self._commitment_facts()]
