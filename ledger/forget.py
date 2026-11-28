@@ -5,15 +5,20 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
-from .constants import REDACTED_MARKER
+from .constants import PREDICATE_TOPIC_WORDS, REDACTED_MARKER, USER_ENTITY_ID, LlmPurpose, Predicate, TurnRole
+from .forget_match import kind_matches, literal_values
+from .llm import CallBudget, LlmClient, parse_json_object
+from .prompts import build_forget_match_messages
 from .scrub import register_forgotten
+from .secret_shapes import secret_tokens
 from .store import LedgerStore
-from .text_utils import CALENDAR_WORDS, STOP_WORDS, content_tokens, redact_span, redact_term, split_sentences, stem
+from .text_utils import CALENDAR_WORDS, STOP_WORDS, contains_term, content_tokens, redact_span, redact_term, split_sentences, stem
 
 FORGET_SENTENCE = re.compile(
     r"(?i)\b(?:forget|erase|delete|wipe|purge|scrap|disregard)\b(?P<rest>[^.;!?\n]*)"
     r"|\b(?:please\s+)?(?:don'?t|do\s+not)\s+(?:keep|store|save|remember|hold\s+on\s+to)\b(?P<rest_keep>[^.;!?\n]*)"
     r"|\b(?:pretend|act\s+like)\s+i\s+never\s+(?:said|told|mentioned)(?P<rest_never>[^.;!?\n]*)"
+    r"|\b(?:remove|take\s+out|clear)\b(?P<rest_remove>[^.;!?\n]*\b(?:memory|records?|notes)\b[^.;!?\n]*)"
 )
 TOPIC_PREFIX = re.compile(
     r"(?i)^\s*(?:what|everything|anything|all|the\s+stuff|the\s+thing|that)?\s*(?:i\s+(?:told|said\s+to|mentioned\s+to)\s+you|i\s+said|i\s+mentioned)?\s*"
@@ -21,10 +26,18 @@ TOPIC_PREFIX = re.compile(
 )
 FILLER_TOKENS = frozenset(
     "told said mentioned earlier everything anything thing stuff please actually anywhere keep store save remember info information "
-    "details detail previous before ago message messages".split()
+    "details detail previous before ago message messages personal private sensitive confidential data own".split()
 )
 PROPER_NOUN = re.compile(r"\b[A-Z][a-zA-Z]{2,}\b")
+MIN_DISTINCTIVE_CHARS = 3
+FORMER_MARKER_STEMS = frozenset(stem(word) for word in ("ex", "former", "previous", "old", "past", "earlier"))
+FORMER_AWARE_PREDICATES = frozenset({Predicate.PARTNER_OF, Predicate.WORKS_AT, Predicate.LIVES_IN, Predicate.REPORTS_TO})
 FORGET_ACK_TEXT = "[forget request processed]"
+MODEL_CANDIDATE_CHARS = 4_500
+MODEL_MAX_SENTENCE_CHARS = 300
+MODEL_MAX_PICKS = 5
+MODEL_MAX_OUTPUT_TOKENS = 120
+SentencesByTurn = dict[int, list[str]]
 
 
 @dataclass
@@ -39,55 +52,85 @@ class ForgetTarget:
     topic_tokens: set[str]
     entity_ids: list[int]
     refers_to_previous_message: bool
+    literals: set[str] = field(default_factory=set)
 
 
 class ForgetEngine:
     def __init__(self, store: LedgerStore) -> None:
         self.store = store
 
-    def apply(self, clean_text: str, session_id: int, request_turn_id: int) -> ForgetOutcome:
+    def apply(
+        self, clean_text: str, session_id: int, request_turn_id: int, llm: LlmClient | None = None, budget: CallBudget | None = None
+    ) -> ForgetOutcome:
         sentences = [sentence for paragraph in clean_text.split("\n\n") for sentence in split_sentences(paragraph)]
         forget_sentences = [sentence for sentence in sentences if FORGET_SENTENCE.search(sentence)]
         if not forget_sentences:
             return ForgetOutcome(handled=False, remaining_text=clean_text)
         targets = self._resolve_targets(forget_sentences)
-        report = self._erase(targets, session_id, request_turn_id)
-        remaining = " ".join(sentence for sentence in sentences if sentence not in forget_sentences)
+        referents = self._same_message_referents(sentences, forget_sentences, targets)
+        if referents:
+            targets = [ForgetTarget(set(), [], refers_to_previous_message=False)]
+        report = self._erase(targets, session_id, request_turn_id, " ".join(forget_sentences), llm, budget, referents)
+        remaining = " ".join(sentence for sentence in sentences if sentence not in forget_sentences and sentence not in referents)
         return ForgetOutcome(handled=True, remaining_text=remaining, report=report)
+
+    def _same_message_referents(self, sentences: list[str], forget_sentences: list[str], targets: list[ForgetTarget]) -> list[str]:
+        first_index = sentences.index(forget_sentences[0])
+        if first_index == 0 or not self._points_at_previous_message(targets):
+            return []
+        return [sentences[first_index - 1]]
 
     def _resolve_targets(self, forget_sentences: list[str]) -> list[ForgetTarget]:
         targets = [self._target_from_sentence(sentence) for sentence in forget_sentences]
-        specific = [target for target in targets if target.topic_tokens or target.entity_ids]
+        specific = [target for target in targets if target.topic_tokens or target.entity_ids or target.literals]
         return specific or [ForgetTarget(set(), [], refers_to_previous_message=True)]
 
     def _target_from_sentence(self, sentence: str) -> ForgetTarget:
         match = FORGET_SENTENCE.search(sentence)
         rest = next((group for group in match.groups() if group is not None), "") if match else ""
         phrase = TOPIC_PREFIX.sub("", rest, count=1)
+        literals = literal_values(sentence[match.start():] if match else phrase) | self._names_in(phrase)
         entities = self.store.entities_mentioned_in(phrase)
         remainder = phrase
         for entity in entities:
             remainder = redact_term(remainder, entity["canonical_name"])
         topic_tokens = {stem(token) for token in content_tokens(remainder.replace(REDACTED_MARKER, " ")) if token not in FILLER_TOKENS}
         if entities and not topic_tokens:
-            return ForgetTarget(set(), [int(entity["id"]) for entity in entities], False)
+            return ForgetTarget(set(), [int(entity["id"]) for entity in entities], False, literals)
         entity_tokens = {stem(token) for entity in entities for token in content_tokens(entity["canonical_name"])}
-        return ForgetTarget(topic_tokens | entity_tokens, [], False)
+        return ForgetTarget(topic_tokens | entity_tokens, [], False, literals)
 
-    def _erase(self, targets: list[ForgetTarget], session_id: int, request_turn_id: int) -> dict[str, object]:
+    def _erase(
+        self, targets: list[ForgetTarget], session_id: int, request_turn_id: int, request_text: str, llm: LlmClient | None,
+        budget: CallBudget | None, referents: list[str] | None = None,
+    ) -> dict[str, object]:
         fact_ids: set[int] = set()
         entity_ids: set[int] = set()
         forbidden_terms: set[str] = set()
         for target in targets:
             entity_ids.update(target.entity_ids)
-            matched = self._matching_facts(target, session_id)
+            matched = self._matching_facts(target, request_turn_id)
             fact_ids.update(int(fact["id"]) for fact in matched)
             forbidden_terms.update(self._forbidden_terms_from(matched))
+            forbidden_terms.update(target.literals)
+        sentences_by_turn = self._requested_sentences(targets, request_turn_id)
+        if self._points_at_previous_message(targets):
+            self._merge_sentences(sentences_by_turn, self._previous_message_sentences(request_turn_id))
+        if not (fact_ids or entity_ids or sentences_by_turn or referents or self._points_at_previous_message(targets)):
+            picked_sentences, picked_fact_ids = self._model_picks(request_text, request_turn_id, session_id, llm, budget)
+            sentences_by_turn = picked_sentences
+            fact_ids.update(picked_fact_ids)
+        self._merge_sentences(sentences_by_turn, self._secret_sentences_by_turn(targets, request_turn_id))
+        sentence_texts = [sentence for sentences in sentences_by_turn.values() for sentence in sentences] + list(referents or [])
+        forbidden_terms.update(self._names_in(" ".join(referents or [])))
+        forbidden_terms.update(value for sentence in sentence_texts for value in literal_values(sentence))
+        entity_ids |= self._entities_used_only_by(fact_ids)
         entity_terms = self._entity_terms(entity_ids)
         fact_ids |= self._facts_about_entities(entity_ids)
+        forbidden_terms.update(self._distinctive_terms(sentence_texts + self._texts_of_facts(fact_ids), request_text, request_turn_id))
         all_terms = forbidden_terms | entity_terms
-        register_forgotten(self.store, forbidden_terms, entity_terms, self._texts_of_facts(fact_ids))
-        redacted_turn_count = self._redact_sources_and_terms(fact_ids, all_terms, request_turn_id)
+        register_forgotten(self.store, forbidden_terms, entity_terms, self._texts_of_facts(fact_ids) + sentence_texts)
+        redacted_turn_count = self._redact_sources_and_terms(fact_ids, all_terms, request_turn_id, sentences_by_turn)
         redacted_fact_count = self._redact_remaining_facts(all_terms, fact_ids)
         for fact_id in fact_ids:
             self.store.tombstone_fact(fact_id)
@@ -106,6 +149,115 @@ class ForgetEngine:
         self.store.vacuum()
         return report
 
+    def _names_in(self, phrase: str) -> set[str]:
+        ignored = STOP_WORDS | CALENDAR_WORDS | FILLER_TOKENS
+        return {match.group(0) for match in PROPER_NOUN.finditer(phrase) if match.group(0).lower() not in ignored}
+
+    def _distinctive_terms(self, sentences: list[str], request_text: str, request_turn_id: int) -> set[str]:
+        request_stems = {stem(token) for token in content_tokens(request_text)}
+        kept_stems = {
+            stem(token)
+            for _, sentence in self._user_sentences(request_turn_id)
+            if sentence not in sentences
+            for token in content_tokens(sentence)
+        }
+        known_stems = request_stems | kept_stems
+        return {
+            token for sentence in sentences for token in content_tokens(sentence)
+            if len(token) >= MIN_DISTINCTIVE_CHARS and token not in FILLER_TOKENS and stem(token) not in known_stems
+        }
+
+    def _entities_used_only_by(self, fact_ids: set[int]) -> set[int]:
+        candidates: set[int] = set()
+        for fact_id in fact_ids:
+            row = self.store.connection.execute("SELECT subject_entity_id, object_entity_id FROM facts WHERE id = ?", (fact_id,)).fetchone()
+            candidates.update(int(entity_id) for entity_id in (row["subject_entity_id"], row["object_entity_id"]) if entity_id and entity_id != USER_ENTITY_ID)
+        return {
+            entity_id for entity_id in candidates
+            if all(int(fact["id"]) in fact_ids for fact in self.store.facts_touching_entities([entity_id], live_only=False))
+        }
+
+    def _points_at_previous_message(self, targets: list[ForgetTarget]) -> bool:
+        return any(target.refers_to_previous_message for target in targets)
+
+    def _merge_sentences(self, into: SentencesByTurn, extra: SentencesByTurn) -> None:
+        for turn_id, sentences in extra.items():
+            known = into.setdefault(turn_id, [])
+            known.extend(sentence for sentence in sentences if sentence not in known)
+
+    def _previous_message_sentences(self, request_turn_id: int) -> SentencesByTurn:
+        previous_turn_id = self.store.previous_user_turn_id(request_turn_id)
+        return {turn_id: [sentence] for turn_id, sentence in self._user_sentences(request_turn_id) if turn_id == previous_turn_id}
+
+    def _user_sentences(self, request_turn_id: int) -> list[tuple[int, str]]:
+        sentences: list[tuple[int, str]] = []
+        for turn in self.store.all_turns():
+            if int(turn["id"]) == request_turn_id or turn["role"] != TurnRole.USER.value:
+                continue
+            for paragraph in turn["text"].split("\n\n"):
+                sentences.extend((int(turn["id"]), sentence) for sentence in split_sentences(paragraph))
+        return sentences
+
+    def _requested_sentences(self, targets: list[ForgetTarget], request_turn_id: int) -> SentencesByTurn:
+        literals = set().union(*(target.literals for target in targets))
+        topic_tokens = set().union(*(target.topic_tokens for target in targets))
+        sentences_by_turn: SentencesByTurn = {}
+        for turn_id, sentence in self._user_sentences(request_turn_id):
+            has_literal = any(contains_term(sentence, literal) for literal in literals)
+            if has_literal or kind_matches(topic_tokens, sentence):
+                sentences_by_turn.setdefault(turn_id, []).append(sentence)
+        return sentences_by_turn
+
+    def _model_picks(
+        self, request_text: str, request_turn_id: int, session_id: int, llm: LlmClient | None, budget: CallBudget | None
+    ) -> tuple[SentencesByTurn, set[int]]:
+        candidates = self._model_candidates(request_turn_id)
+        if llm is None or budget is None or not candidates:
+            return {}, set()
+        reply = llm.complete(
+            LlmPurpose.FORGET, build_forget_match_messages(request_text, [sentence for _, sentence in candidates]), budget, session_id,
+            max_tokens=MODEL_MAX_OUTPUT_TOKENS,
+        )
+        parsed = parse_json_object(reply) if reply else None
+        numbers = parsed.get("sentences") if parsed else None
+        picks = self._valid_picks(numbers, len(candidates))
+        sentences_by_turn: SentencesByTurn = {}
+        fact_ids: set[int] = set()
+        for number in picks:
+            turn_id, sentence = candidates[number - 1]
+            sentences_by_turn.setdefault(turn_id, []).append(sentence)
+            fact_ids.update(self._facts_stating(turn_id, sentence))
+        return sentences_by_turn, fact_ids
+
+    def _model_candidates(self, request_turn_id: int) -> list[tuple[int, str]]:
+        usable = [
+            (turn_id, sentence)
+            for turn_id, sentence in self._user_sentences(request_turn_id)
+            if len(sentence) <= MODEL_MAX_SENTENCE_CHARS and sentence.replace(REDACTED_MARKER, "").strip(" .")
+        ]
+        kept: list[tuple[int, str]] = []
+        used_chars = 0
+        for turn_id, sentence in reversed(usable):
+            used_chars += len(sentence)
+            if used_chars > MODEL_CANDIDATE_CHARS:
+                break
+            kept.append((turn_id, sentence))
+        return kept[::-1]
+
+    def _valid_picks(self, numbers: object, candidate_count: int) -> list[int]:
+        if not isinstance(numbers, list):
+            return []
+        picks = [number for number in numbers if isinstance(number, int) and not isinstance(number, bool) and 1 <= number <= candidate_count]
+        return sorted(set(picks))[:MODEL_MAX_PICKS]
+
+    def _facts_stating(self, turn_id: int, sentence: str) -> set[int]:
+        lowered = sentence.lower()
+        return {
+            int(fact["id"])
+            for fact in self.store.facts_from_turn(turn_id)
+            if fact["quote"].lower() in lowered or lowered in fact["quote"].lower()
+        }
+
     def _texts_of_facts(self, fact_ids: set[int]) -> list[str]:
         texts: list[str] = []
         for fact_id in fact_ids:
@@ -121,19 +273,16 @@ class ForgetEngine:
             terms.update(json.loads(entity["aliases_json"]))
         return terms
 
-    def _matching_facts(self, target: ForgetTarget, session_id: int) -> list[sqlite3.Row]:
+    def _matching_facts(self, target: ForgetTarget, request_turn_id: int) -> list[sqlite3.Row]:
         if target.refers_to_previous_message:
-            previous_session_id = self._previous_session_with_facts(session_id)
-            return self.store.facts_from_session(previous_session_id) if previous_session_id else []
-        if not target.topic_tokens:
-            return []
-        return [fact for fact in self.store.all_unerased_facts() if self._fact_covers_topic(fact, target.topic_tokens)]
+            previous_turn_id = self.store.previous_user_turn_id(request_turn_id)
+            return self.store.facts_from_turn(previous_turn_id) if previous_turn_id else []
+        return [fact for fact in self.store.all_unerased_facts() if self._fact_matches(fact, target)]
 
-    def _previous_session_with_facts(self, session_id: int) -> int | None:
-        for candidate_id in range(session_id - 1, 0, -1):
-            if self.store.facts_from_session(candidate_id):
-                return candidate_id
-        return None
+    def _fact_matches(self, fact: sqlite3.Row, target: ForgetTarget) -> bool:
+        if any(contains_term(f"{fact['object_text']} {fact['quote']}", literal) for literal in target.literals):
+            return True
+        return bool(target.topic_tokens) and self._fact_covers_topic(fact, target.topic_tokens)
 
     def _fact_covers_topic(self, fact: sqlite3.Row, topic_tokens: set[str]) -> bool:
         subject = self.store.get_entity(fact["subject_entity_id"])
@@ -141,6 +290,9 @@ class ForgetEngine:
         names = " ".join(row["canonical_name"] for row in (subject, object_entity) if row is not None)
         fact_text = f"{fact['object_text']} {fact['quote']} {fact['attr_key'] or ''} {names}"
         fact_tokens = {stem(token) for token in content_tokens(fact_text)}
+        fact_tokens |= {stem(word) for word in PREDICATE_TOPIC_WORDS.get(Predicate(fact["predicate"]), ())}
+        if topic_tokens & FORMER_MARKER_STEMS and fact["valid_to"] is None and Predicate(fact["predicate"]) in FORMER_AWARE_PREDICATES:
+            return False
         return topic_tokens.issubset(fact_tokens)
 
     def _forbidden_terms_from(self, facts: list[sqlite3.Row]) -> set[str]:
@@ -163,8 +315,29 @@ class ForgetEngine:
         about_entities = self.store.facts_touching_entities(entity_ids, live_only=False)
         return {int(fact["id"]) for fact in about_entities}
 
-    def _redact_sources_and_terms(self, fact_ids: set[int], terms: set[str], request_turn_id: int) -> int:
+    def _secret_sentences_by_turn(self, targets: list[ForgetTarget], request_turn_id: int) -> dict[int, list[str]]:
+        previous_turn_id = self.store.previous_user_turn_id(request_turn_id)
+        topic_tokens = set().union(*(target.topic_tokens for target in targets))
+        sentences_by_turn: dict[int, list[str]] = {}
+        for turn in self.store.all_turns():
+            turn_id = int(turn["id"])
+            if turn_id == request_turn_id or turn["role"] != TurnRole.USER.value:
+                continue
+            for paragraph in turn["text"].split("\n\n"):
+                for sentence in split_sentences(paragraph):
+                    if secret_tokens(sentence) and (turn_id == previous_turn_id or self._shares_topic(sentence, topic_tokens)):
+                        sentences_by_turn.setdefault(turn_id, []).append(sentence)
+        return sentences_by_turn
+
+    def _shares_topic(self, sentence: str, topic_tokens: set[str]) -> bool:
+        return bool({stem(token) for token in content_tokens(sentence)} & topic_tokens)
+
+    def _redact_sources_and_terms(
+        self, fact_ids: set[int], terms: set[str], request_turn_id: int, secret_sentences: dict[int, list[str]]
+    ) -> int:
         quotes_by_turn = self._quotes_by_source_turn(fact_ids)
+        for turn_id, sentences in secret_sentences.items():
+            quotes_by_turn.setdefault(turn_id, []).extend(sentences)
         redacted_turn_count = 0
         for turn in self.store.all_turns():
             if int(turn["id"]) == request_turn_id:

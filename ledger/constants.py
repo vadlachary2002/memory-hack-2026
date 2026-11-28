@@ -78,6 +78,7 @@ class TurnRole(StrEnum):
 class LlmPurpose(StrEnum):
     EXTRACT = "extract"
     CLASSIFY = "classify"
+    FORGET = "forget"
     ANSWER = "answer"
     ACT = "act"
 
@@ -153,7 +154,25 @@ PREDICATE_DEFAULT_TIER: dict[Predicate, Tier] = {
     Predicate.SEARCHED_FOR: Tier.PASSING,
 }
 
-SINGLE_VALUED_PREDICATES = frozenset(
+PREDICATE_TOPIC_WORDS: dict[Predicate, tuple[str, ...]] = {
+    Predicate.LIVES_IN: ("home", "city", "address", "location", "residence", "town"),
+    Predicate.WORKS_AT: ("job", "employer", "company", "workplace", "office", "work"),
+    Predicate.REPORTS_TO: ("manager", "boss", "supervisor"),
+    Predicate.EXPENSE_APPROVER: ("approver", "approval"),
+    Predicate.PARTNER_OF: ("partner", "spouse", "wife", "husband", "girlfriend", "boyfriend", "ex", "relationship"),
+    Predicate.PARENT_OF: ("child", "son", "daughter", "kid", "kids"),
+    Predicate.CHILD_OF: ("parent", "mother", "father", "mom", "dad"),
+    Predicate.SIBLING_OF: ("sibling", "brother", "sister"),
+    Predicate.FRIEND_OF: ("friend", "buddy"),
+    Predicate.ADOPTED_PET: ("pet", "dog", "cat", "puppy", "kitten"),
+    Predicate.PREFERENCE: ("preference", "favourite", "favorite", "habit"),
+    Predicate.DISLIKES: ("dislike", "hate"),
+    Predicate.STARTED_PROJECT: ("project",),
+    Predicate.ALLERGIC_TO: ("allergy", "allergies", "allergic"),
+    Predicate.DIETARY: ("diet", "food", "eating"),
+}
+
+SINGLE_VALUED_PREDICATES =frozenset(
     {Predicate.LIVES_IN, Predicate.WORKS_AT, Predicate.REPORTS_TO, Predicate.EXPENSE_APPROVER}
 )
 

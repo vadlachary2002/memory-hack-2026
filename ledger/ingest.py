@@ -57,7 +57,7 @@ class Ingestor:
 
     def _ingest_user_text(self, text: str, turn_id: int, session_id: int, budget: CallBudget) -> None:
         user_text = strip_tainted(text).clean_text
-        forgotten = self.forget_engine.apply(user_text, session_id, turn_id)
+        forgotten = self.forget_engine.apply(user_text, session_id, turn_id, self.llm, budget)
         remaining_text = forgotten.remaining_text if forgotten.handled else user_text
         scanned = self.confidentiality.scan(remaining_text)
         gated_text = gate_text(scanned.clean_text).clean_text
