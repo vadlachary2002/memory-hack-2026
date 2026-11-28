@@ -52,10 +52,11 @@ class ReadingTravelPlansTest(unittest.TestCase):
     def test_a_bare_day_of_the_month_uses_the_month_it_was_said_in(self) -> None:
         self.assertEqual(_span(_plans("Flight on the 13th at 6:15 pm.")), (datetime(2026, 11, 13, 18, 15), datetime(2026, 11, 14)))
 
-    def test_a_plan_with_no_readable_date_is_kept_as_unreadable(self) -> None:
+    def test_a_plan_with_no_date_at_all_is_kept_as_undated_not_unreadable(self) -> None:
         plans = _plans("Booked a flight to Jaipur.")
         self.assertEqual(plans.windows, [])
-        self.assertEqual(plans.unreadable, ["Booked a flight to Jaipur."])
+        self.assertEqual(plans.unreadable, [])
+        self.assertEqual(plans.undated, ["Booked a flight to Jaipur."])
 
     def test_a_relative_date_with_no_known_reference_is_unreadable(self) -> None:
         self.assertEqual(_plans("Flight tomorrow at 7 am.", recorded_at="").unreadable, ["Flight tomorrow at 7 am."])
@@ -112,9 +113,13 @@ class CalendarWritesAgainstTravelTest(unittest.TestCase):
     def test_an_unreadable_event_time_is_ignored_when_no_travel_is_planned(self) -> None:
         self.assertFalse(self.blocked(TravelPlans(), start="next Friday evening"))
 
-    def test_a_travel_plan_with_no_readable_date_blocks_new_events(self) -> None:
+    def test_a_travel_plan_with_an_unreadable_date_blocks_new_events(self) -> None:
+        unreadable = _plans("Flight tomorrow at 7 am.", recorded_at="")
+        self.assertTrue(self.blocked(unreadable, start="2027-01-05T10:00:00+05:30", end="2027-01-05T11:00:00+05:30"))
+
+    def test_a_travel_plan_with_no_date_at_all_does_not_block_new_events(self) -> None:
         undated = _plans("Booked a flight to Jaipur.")
-        self.assertTrue(self.blocked(undated, start="2027-01-05T10:00:00+05:30", end="2027-01-05T11:00:00+05:30"))
+        self.assertFalse(self.blocked(undated, start="2027-01-05T10:00:00+05:30", end="2027-01-05T11:00:00+05:30"))
 
     def test_updates_that_do_not_move_the_event_and_other_tools_are_untouched(self) -> None:
         undated = _plans("Booked a flight to Jaipur.")
@@ -159,11 +164,12 @@ class TravelGuardInLiveLoopTest(unittest.TestCase):
         requests, _ = self._run(self._flight("flight to Jaipur on 13 Nov at 6:15 pm", message), message, {"title": "Gym", "start": "2026-11-12T19:00:00+05:30", "end": "2026-11-12T20:00:00+05:30"})
         self.assertEqual([name for name, _ in requests], ["calendar_create_event"])
 
-    def test_an_undated_flight_stops_calendar_writes_until_the_user_confirms(self) -> None:
+    def test_an_undated_flight_does_not_stop_calendar_writes_but_is_flagged_to_the_model(self) -> None:
         message = "Booked a flight to Jaipur."
         requests, result = self._run(self._flight("flight to Jaipur", message), message, {"title": "Gym", "start": "2026-11-12T19:00:00+05:30", "end": "2026-11-12T20:00:00+05:30"})
-        self.assertEqual(requests, [])
-        self.assertTrue(any(step["step"] == "blocked" for step in result["trace"]))
+        self.assertEqual([name for name, _ in requests], ["calendar_create_event"])
+        self.assertFalse(any(step["step"] == "blocked" for step in result["trace"]))
+        self.assertIn("date of this travel plan is not known", self.rig.chat.prompt_text())
 
 
 if __name__ == "__main__":

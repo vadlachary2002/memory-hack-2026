@@ -41,6 +41,7 @@ WRITE_TOOLS = frozenset(
 REPEATED_READ_NOTE = "skipped: you already made this exact call; its result is earlier in Progress. Use it and move on to the next step or give a final reply."
 NO_PLAN_REPLY = "I couldn't work out how to do that just now, so I haven't changed anything."
 NOT_COMPLETED_REPLY = "This job was not completed, so I haven't changed anything."
+UNDATED_TRAVEL_NOTE = "NOTE: the date of this travel plan is not known ({plan}). Do not guess a date; mention it in your final reply."
 PARTLY_COMPLETED_TEMPLATE = "This job was only partly completed. Done: {done}. The rest was not completed."
 ACT_MODEL_RETRIES = 2
 PLAN_PARSE_RETRIES = 1
@@ -107,7 +108,7 @@ class Actor:
             run.trace.append({"step": "no-tools"})
             return {"reply": NO_PLAN_REPLY, "trace": run.trace}
         fact_lines = self._remembered_fact_lines(request)
-        commitment_lines = self._commitment_lines()
+        commitment_lines = self._commitment_lines() + [UNDATED_TRAVEL_NOTE.format(plan=plan) for plan in travel.undated]
         budget = CallBudget(ACT_MAX_CALLS, ACT_MAX_INPUT_TOKENS)
         return self._loop(run, catalog, budget, now, fact_lines, rule_lines, commitment_lines)
 

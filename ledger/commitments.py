@@ -36,6 +36,7 @@ IN_DAYS = re.compile(r"(?i)\bin\s+(?P<count>\d{1,3})\s+days?\b")
 ORDINAL_DAY = re.compile(r"(?i)\b(?P<day>\d{1,2})(?:st|nd|rd|th)\b")
 CLOCK_24_HOUR = re.compile(r"\b(?P<hour>[01]?\d|2[0-3]):(?P<minute>[0-5]\d)\b")
 DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 NEXT_MODIFIER = "next"
 DAYS_PER_WEEK = 7
 SATURDAY_INDEX = 5
@@ -57,20 +58,32 @@ class TravelWindow:
 class TravelPlans:
     windows: list[TravelWindow] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    undated: list[str] = field(default_factory=list)
 
 
 def travel_plans(commitments: list[tuple[str, str | None]], fallback_year: int) -> TravelPlans:
     windows: list[TravelWindow] = []
     unreadable: list[str] = []
+    undated: list[str] = []
     for text, recorded_at in commitments:
         if not _is_travel(text) or ISO_TIMESTAMP.search(text):
             continue
         window = _window_in(text, _reference(recorded_at), fallback_year)
-        if window is None:
+        if window is not None:
+            windows.append(window)
+        elif _mentions_a_date(text):
             unreadable.append(text.strip())
         else:
-            windows.append(window)
-    return TravelPlans(windows, unreadable)
+            undated.append(text.strip())
+    return TravelPlans(windows, unreadable, undated)
+
+
+def _mentions_a_date(text: str) -> bool:
+    cues = (
+        DAY_THEN_MONTH, MONTH_THEN_DAY, ORDINAL_DAY, TOMORROW, TODAY, DAY_AFTER_TOMORROW, THIS_WEEKEND, NEXT_WEEK,
+        WEEKDAY_REFERENCE, IN_DAYS, ISO_DATE,
+    )
+    return any(cue.search(text) for cue in cues)
 
 
 def travel_departures(commitment_texts: list[TravelSource], year: int, now: str | None = None) -> list[TravelWindow]:

@@ -308,3 +308,31 @@ Leave Hawk Eye running until it says collection has stopped. After the event:
 
 Questions on the day: ask an organizer. If anything here contradicts what an organizer tells you,
 the organizer wins.
+
+---
+
+## My submission: how to run it, and what it uses
+
+**Run it**
+
+```bash
+cp .env.example .env        # put the kickoff key after OPENAI_API_KEY= (and OPENROUTER_API_KEY= for the local gateway or judge)
+docker compose up --build -d
+curl localhost:8000/health
+```
+
+**Check it**
+
+```bash
+python -m pytest                                    # unit tests, no key or network
+python3 scripts/smoke_test.py                       # kit smoke test
+python3 scripts/check_submission.py . --live http://localhost:8000
+python -m tools.check_container_forget              # forgotten name must be gone from the container's database bytes
+python -m tools.scrub_keys --check                  # no keys in prompt_history/
+```
+
+**Libraries:** Python standard library only (`sqlite3`, `http.server`, `urllib`, `re`, `hashlib`, `dataclasses`). `requirements.txt` has no dependencies. `pytest` is used for the tests only.
+
+**Models and APIs:** every runtime model call goes through `OPENAI_BASE_URL` / `OPENAI_API_KEY` (Chat Completions) to `deepseek/deepseek-v4.1-flash` and nothing else. The request asks for reasoning effort `none`. `z-ai/glm-5.3` is used only by the kit's local LLM judge during development. No embeddings, no vector database, no remote service, no agent-memory product.
+
+**Design and coding assistants:** see `MEMORY.md` (including section 8) and `prompt_history/`.
