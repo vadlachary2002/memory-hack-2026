@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .constants import LlmPurpose
+from .store import LedgerStore
+from .text_utils import estimate_tokens
+
+JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
+MODEL_ENV_DEFAULT = "deepseek/deepseek-v4.1-flash"
+
+ChatFunction = Callable[..., str]
+
+
+@dataclass
+class CallBudget:
+    max_calls: int
+    max_input_tokens: int
+    calls_used: int = 0
+    input_tokens_used: int = 0
+
+    def allows(self, input_tokens: int) -> bool:
+        return self.calls_used < self.max_calls and self.input_tokens_used + input_tokens <= self.max_input_tokens
+
+    def spend(self, input_tokens: int) -> None:
+        self.calls_used += 1
+        self.input_tokens_used += input_tokens
+
+
+class LlmClient:
+    def __init__(self, store: LedgerStore, chat: ChatFunction, model: str = MODEL_ENV_DEFAULT) -> None:
+        self.store = store
+        self.chat = chat
+        self.model = model
+
+    def complete(
+        self, purpose: LlmPurpose, messages: list[dict[str, str]], budget: CallBudget, session_id: int | None, max_tokens: int = 300
+    ) -> str | None:
+        input_tokens = sum(estimate_tokens(message["content"]) for message in messages)
+        if not budget.allows(input_tokens):
+            return None
+        budget.spend(input_tokens)
+        try:
+            text = self.chat(messages, max_tokens=max_tokens, temperature=0.0)
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError):
+            text = None
+        self.store.log_llm_call(purpose, self.model, input_tokens, estimate_tokens(text or ""), session_id)
+        return text or None
+
+    def complete_json(
+        self, purpose: LlmPurpose, messages: list[dict[str, str]], budget: CallBudget, session_id: int | None, max_tokens: int = 300
+    ) -> dict[str, object] | None:
+        text = self.complete(purpose, messages, budget, session_id, max_tokens)
+        return parse_json_object(text) if text else None
+
+
+def parse_json_object(text: str) -> dict[str, object] | None:
+    match = JSON_OBJECT.search(text)
+    if match is None:
+        return None
+    try:
+        parsed = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None

@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+
+from .constants import MAX_RECALLED_FACTS, USER_ENTITY_ID, AttrKind, Predicate, QueryIntent, Tier
+from .persist import decode_attr_key, topic_tokens
+from .query import QueryPlan
+from .store import LedgerStore
+from .text_utils import content_tokens, estimate_tokens, stem
+
+TOKEN_MATCH_WEIGHT = 3.0
+ENTITY_MATCH_WEIGHT = 4.0
+PREDICATE_MATCH_WEIGHT = 3.0
+DOMAIN_MATCH_WEIGHT = 0.75
+TIER_WEIGHT = {Tier.DURABLE.value: 0.5, Tier.PASSING.value: 0.0, Tier.SCRATCH.value: -1.0}
+RECENCY_WEIGHT = 0.5
+MAX_EARLIER_VERSIONS_PER_FACT = 2
+TOP_FACTS_WITH_HISTORY = 6
+INTENT_KIND_BOOSTS: dict[QueryIntent, dict[str, float]] = {
+    QueryIntent.IMPORTANCE: {
+        AttrKind.IMPORTANT.value: 6.0, AttrKind.DEADLINE.value: 3.0, AttrKind.APPOINTMENT.value: 2.0,
+        AttrKind.STANDING_RULE.value: 1.0, AttrKind.TODO.value: 1.0,
+    },
+    QueryIntent.PENDING: {AttrKind.TODO.value: 5.0, AttrKind.APPOINTMENT.value: 1.5, AttrKind.DEADLINE.value: 1.5},
+}
+MESSAGE_KIND_BOOST = 2.5
+MESSAGE_KINDS = (AttrKind.MESSAGE.value, AttrKind.EMAIL.value)
+DATE_PREFIX_LENGTH = 10
+
+
+@dataclass
+class RecalledFact:
+    row: sqlite3.Row
+    score: float
+    is_earlier: bool = False
+    line: str = ""
+
+
+@dataclass
+class RecallResult:
+    facts: list[RecalledFact] = field(default_factory=list)
+    has_signal: bool = False
+
+    @property
+    def lines(self) -> list[str]:
+        return [fact.line for fact in self.facts]
+
+
+class Recaller:
+    def __init__(self, store: LedgerStore) -> None:
+        self.store = store
+
+    def recall(self, plan: QueryPlan, token_budget: int) -> RecallResult:
+        scored = self._score_live_facts(plan)
+        signal_facts = [fact for fact in scored if fact.score > 0]
+        if not signal_facts:
+            return RecallResult()
+        ranked = sorted(signal_facts, key=lambda fact: (-fact.score, -int(fact.row["id"])))[:MAX_RECALLED_FACTS]
+        with_history = self._add_earlier_versions(ranked)
+        return RecallResult(facts=self._fit_to_budget(with_history, token_budget), has_signal=True)
+
+    def _score_live_facts(self, plan: QueryPlan) -> list[RecalledFact]:
+        live_facts = self.store.live_facts()
+        newest_id = max((int(fact["id"]) for fact in live_facts), default=1)
+        scored: list[RecalledFact] = []
+        for fact in live_facts:
+            signal = self._signal_score(fact, plan)
+            if signal <= 0:
+                continue
+            tier_bonus = TIER_WEIGHT.get(fact["tier"], 0.0)
+            recency_bonus = RECENCY_WEIGHT * int(fact["id"]) / newest_id
+            scored.append(RecalledFact(row=fact, score=signal + tier_bonus + recency_bonus))
+        return scored
+
+    def _signal_score(self, fact: sqlite3.Row, plan: QueryPlan) -> float:
+        kind, key = decode_attr_key(fact["attr_key"])
+        names = self._entity_names(fact)
+        fact_tokens = {stem(token) for token in content_tokens(f"{fact['object_text']} {fact['quote']} {key} {names}")}
+        score = TOKEN_MATCH_WEIGHT * len(plan.tokens & fact_tokens)
+        touched_entities = {fact["subject_entity_id"], fact["object_entity_id"]}
+        if touched_entities & set(plan.entity_ids):
+            score += ENTITY_MATCH_WEIGHT
+        if fact["predicate"] in {predicate.value for predicate in plan.predicates}:
+            score += PREDICATE_MATCH_WEIGHT
+        score += DOMAIN_MATCH_WEIGHT * len({domain.value for domain in plan.domains} & set(json.loads(fact["domain_json"])))
+        if score <= 0 and plan.domains:
+            score = 0
+        score += INTENT_KIND_BOOSTS.get(plan.intent, {}).get(kind, 0.0) if score > 0 or plan.intent in INTENT_KIND_BOOSTS else 0.0
+        if plan.asks_about_messages and kind in MESSAGE_KINDS:
+            score += MESSAGE_KIND_BOOST
+        return score if self._has_real_match(score, kind, plan) else 0.0
+
+    def _has_real_match(self, score: float, kind: str, plan: QueryPlan) -> bool:
+        has_intent_boost = kind in INTENT_KIND_BOOSTS.get(plan.intent, {})
+        has_message_ask = plan.asks_about_messages and kind in MESSAGE_KINDS
+        return score > 0 and (score >= TOKEN_MATCH_WEIGHT or has_intent_boost or has_message_ask or score >= ENTITY_MATCH_WEIGHT)
+
+    def _entity_names(self, fact: sqlite3.Row) -> str:
+        names = []
+        for entity_id in (fact["subject_entity_id"], fact["object_entity_id"]):
+            if entity_id and entity_id != USER_ENTITY_ID:
+                entity = self.store.get_entity(entity_id)
+                if entity is not None:
+                    names.append(entity["canonical_name"])
+        return " ".join(names)
+
+    def _add_earlier_versions(self, ranked: list[RecalledFact]) -> list[RecalledFact]:
+        combined = list(ranked)
+        seen_ids = {int(fact.row["id"]) for fact in ranked}
+        for recalled in ranked[:TOP_FACTS_WITH_HISTORY]:
+            for earlier in self._predecessors(recalled.row, MAX_EARLIER_VERSIONS_PER_FACT):
+                if int(earlier["id"]) not in seen_ids:
+                    seen_ids.add(int(earlier["id"]))
+                    combined.append(RecalledFact(row=earlier, score=recalled.score - 1, is_earlier=True))
+        return combined
+
+    def _predecessors(self, fact: sqlite3.Row, depth: int) -> list[sqlite3.Row]:
+        if depth == 0:
+            return []
+        closed_here = self.store.connection.execute(
+            "SELECT * FROM facts WHERE valid_to = ? AND erased_at IS NULL AND predicate = ?", (fact["valid_from"], fact["predicate"])
+        ).fetchall()
+        related = [candidate for candidate in closed_here if self._is_same_thread(candidate, fact)]
+        chain = list(related)
+        for older in related:
+            chain.extend(self._predecessors(older, depth - 1))
+        return chain
+
+    def _is_same_thread(self, older: sqlite3.Row, newer: sqlite3.Row) -> bool:
+        if newer["predicate"] != Predicate.ATTRIBUTE.value:
+            return older["subject_entity_id"] == newer["subject_entity_id"]
+        _, older_key = decode_attr_key(older["attr_key"])
+        _, newer_key = decode_attr_key(newer["attr_key"])
+        older_topic = topic_tokens(f"{older['object_text']} {older_key}")
+        return bool(older_topic & topic_tokens(f"{newer['object_text']} {newer_key}"))
+
+    def _fit_to_budget(self, facts: list[RecalledFact], token_budget: int) -> list[RecalledFact]:
+        kept: list[RecalledFact] = []
+        remaining = token_budget
+        for fact in facts:
+            fact.line = self._format_line(fact)
+            cost = estimate_tokens(fact.line) + 1
+            if cost > remaining:
+                continue
+            remaining -= cost
+            kept.append(fact)
+        return sorted(kept, key=lambda fact: int(fact.row["id"]))
+
+    def _format_line(self, fact: RecalledFact) -> str:
+        row = fact.row
+        kind, key = decode_attr_key(row["attr_key"])
+        subject = self.store.get_entity(row["subject_entity_id"])
+        who = "you" if row["subject_entity_id"] == USER_ENTITY_ID else subject["canonical_name"]
+        date = self.store.session_time(row["session_idx"])[:DATE_PREFIX_LENGTH]
+        label = kind if kind and kind != "attr" else row["predicate"]
+        text = row["quote"] if row["predicate"] == Predicate.ATTRIBUTE.value else f'{row["object_text"]} (quote: {row["quote"]})'
+        earlier = " [EARLIER VERSION, since replaced]" if fact.is_earlier else ""
+        return f"#{row['id']} {date} {who} | {label}: {text}{earlier}"
