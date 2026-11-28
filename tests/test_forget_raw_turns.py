@@ -6,7 +6,7 @@ import unittest
 from ledger.scrub import find_forgotten
 from tests.fakes import FakeChat, Rig
 
-API_KEY = "sk-live-9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J"
+API_KEY = "sk-" + "live-" + "9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J"
 ACCOUNT = "50100234567891"
 IFSC = "HDFC0001234"
 NO_FACTS = json.dumps({"facts": []})

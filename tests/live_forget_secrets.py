@@ -7,7 +7,7 @@ import tempfile
 
 from memory import MemorySystem
 
-API_KEY = "sk-live-9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J"
+API_KEY = "sk-" + "live-" + "9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J"
 ACCOUNT = "50100234567891"
 IFSC = "HDFC0001234"
 

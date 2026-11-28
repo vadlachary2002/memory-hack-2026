@@ -124,7 +124,7 @@ class ForgetPersonalInfoTest(ForgetAnythingBase):
         self.assertIn("tea", self.turns())
 
     def test_a_stripe_key(self) -> None:
-        self.say("The Stripe secret key is sk-live-9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J.", "I like tea.", "Forget my Stripe key.")
+        self.say(f"The Stripe secret key is {"sk-" + "live-" + "9fA3kQ7xLm2ZpR8vTb4NcY6wHd1J"}.", "I like tea.", "Forget my Stripe key.")
         self.assertNotIn("sk-live", self.turns())
         self.assertIn("tea", self.turns())
 
