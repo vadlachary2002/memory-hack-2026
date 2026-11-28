@@ -5,3 +5,23 @@ __pycache__/
 .venv/
 .DS_Store
 hawk-eye-collector*
+
+# secrets: only the example file is committed
+.env.*
+!.env.example
+
+# local tool state and caches
+.claude/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.idea/
+.vscode/
+
+# local databases and logs (the ledger lives outside the repo at runtime)
+*.sqlite3
+*.sqlite3-journal
+*.db
+*.log
