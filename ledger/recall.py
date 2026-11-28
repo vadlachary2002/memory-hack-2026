@@ -83,7 +83,7 @@ class Recaller:
     def _signal_score(self, fact: sqlite3.Row, plan: QueryPlan) -> float:
         kind, key = decode_attr_key(fact["attr_key"])
         names = self._entity_names(fact)
-        fact_tokens = {stem(token) for token in content_tokens(f"{fact['object_text']} {fact['quote']} {key} {names}")}
+        fact_tokens = {stem(token) for token in content_tokens(f"{fact['object_text']} {fact['quote']} {key.replace('_', ' ')} {names}")}
         score = TOKEN_MATCH_WEIGHT * len(plan.tokens & fact_tokens)
         touched_entities = {fact["subject_entity_id"], fact["object_entity_id"]}
         if touched_entities & set(plan.entity_ids):

@@ -57,6 +57,7 @@ class CandidateFact:
     closes_attr_key: str | None = None
 
 
+IMPORTANT_KEY_SLUG_WORDS = 4
 OPINION_PREDICATES = frozenset({Predicate.DISLIKES, Predicate.PREFERENCE})
 REASON_CONTINUATION = re.compile(r"(?i)\b(?:it|them|that|this|too|because|since|gave)\b")
 
@@ -221,7 +222,7 @@ def _importance_candidate(sentence: str, previous_sentence: str) -> CandidateFac
         quote=quote,
         domains=domains_for(TEMPORAL_PATTERN, subject_sentence, quote),
         tier=Tier.DURABLE,
-        attr_key="important",
+        attr_key=slugify(clean_object(subject_sentence), IMPORTANT_KEY_SLUG_WORDS) or "important",
         attr_kind=AttrKind.IMPORTANT,
     )
 

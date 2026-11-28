@@ -32,6 +32,7 @@ KEYED_KINDS = frozenset({AttrKind.APPOINTMENT, AttrKind.ROUTINE, AttrKind.TODO, 
 KINDED_PREDICATES = frozenset({Predicate.ATTRIBUTE, Predicate.PREFERENCE})
 WHITESPACE = re.compile(r"\s+")
 KEY_SLUG_WORDS = 2
+IMPORTANT_KEY_SLUG_WORDS = 4
 MAX_ROLE_CHARS = 40
 STRIP_AROUND_OBJECT = " .,;:!?\"'"
 
@@ -199,7 +200,7 @@ def _attr_key(predicate: Predicate, kind: AttrKind | None, raw_key: object, obje
     if predicate is not Predicate.ATTRIBUTE:
         return None
     if kind is AttrKind.IMPORTANT:
-        return "important"
+        return slugify(object_text, IMPORTANT_KEY_SLUG_WORDS) or "important"
     if kind in KEYED_KINDS:
         return slugify(str(raw_key or ""), KEY_SLUG_WORDS) or slugify(object_text, KEY_SLUG_WORDS) or None
     if isinstance(raw_key, str):
