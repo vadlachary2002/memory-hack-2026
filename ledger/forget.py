@@ -124,7 +124,7 @@ class ForgetEngine:
         sentence_texts = [sentence for sentences in sentences_by_turn.values() for sentence in sentences] + list(referents or [])
         forbidden_terms.update(self._names_in(" ".join(referents or [])))
         forbidden_terms.update(value for sentence in sentence_texts for value in literal_values(sentence))
-        entity_ids |= self._entities_used_only_by(fact_ids)
+        entity_ids |= self._entities_used_only_by(fact_ids) | self._entities_named_only_in(sentence_texts, fact_ids)
         entity_terms = self._entity_terms(entity_ids)
         fact_ids |= self._facts_about_entities(entity_ids)
         forbidden_terms.update(self._distinctive_terms(sentence_texts + self._texts_of_facts(fact_ids), request_text, request_turn_id))
@@ -165,6 +165,14 @@ class ForgetEngine:
         return {
             token for sentence in sentences for token in content_tokens(sentence)
             if len(token) >= MIN_DISTINCTIVE_CHARS and token not in FILLER_TOKENS and stem(token) not in known_stems
+        }
+
+    def _entities_named_only_in(self, sentences: list[str], fact_ids: set[int]) -> set[int]:
+        named = {int(entity["id"]) for sentence in sentences for entity in self.store.entities_mentioned_in(sentence)}
+        named.discard(USER_ENTITY_ID)
+        return {
+            entity_id for entity_id in named
+            if all(int(fact["id"]) in fact_ids for fact in self.store.facts_touching_entities([entity_id], live_only=False))
         }
 
     def _entities_used_only_by(self, fact_ids: set[int]) -> set[int]:
