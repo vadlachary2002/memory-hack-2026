@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from .constants import USER_CANONICAL_NAME, USER_ENTITY_ID, REDACTED_MARKER, EntityType, LlmPurpose, Tier
+from .names import is_full_name, name_forms
 from .schema import DDL, add_missing_fact_columns, connect, recreate_tables
 
 SCRUB_SALT_BYTES = 16
@@ -107,6 +108,11 @@ class LedgerStore:
             matches = self.find_entities(name)
             if alias:
                 matches = self.find_entities(alias) or matches
+            if not matches and entity_type is EntityType.PERSON:
+                linked = self._person_with_same_short_form(name, alias)
+                if linked is not None:
+                    self._promote_to_full_name(int(linked["id"]), name)
+                    matches = [linked]
             if matches:
                 entity_id = int(matches[0]["id"])
                 self._merge_entity_labels(entity_id, name, alias, role)
@@ -116,6 +122,29 @@ class LedgerStore:
                 (name.strip(), entity_type.value, json.dumps([alias] if alias else []), json.dumps([role] if role else [])),
             )
             return int(cursor.lastrowid)
+
+    def _person_with_same_short_form(self, name: str, alias: str | None) -> sqlite3.Row | None:
+        incoming = name_forms(name, alias)
+        candidates = []
+        for row in self.all_entities():
+            if row["id"] == USER_ENTITY_ID:
+                continue
+            existing = name_forms(row["canonical_name"], *json.loads(row["aliases_json"]))
+            if any(i_key == e_key and (i_short or e_short) for i_key, i_short in incoming for e_key, e_short in existing):
+                candidates.append(row)
+        return candidates[0] if len(candidates) == 1 else None
+
+    def _promote_to_full_name(self, entity_id: int, incoming_name: str) -> None:
+        row = self.get_entity(entity_id)
+        canonical_is_short = any(is_short for _, is_short in name_forms(row["canonical_name"]))
+        if not (canonical_is_short and is_full_name(incoming_name)):
+            return
+        aliases = json.loads(row["aliases_json"])
+        if row["canonical_name"].lower() not in {alias.lower() for alias in aliases}:
+            aliases.append(row["canonical_name"])
+        self.connection.execute(
+            "UPDATE entities SET canonical_name = ?, aliases_json = ? WHERE id = ?", (incoming_name.strip(), json.dumps(aliases), entity_id)
+        )
 
     def add_alias(self, entity_id: int, alias: str) -> None:
         with self.lock:

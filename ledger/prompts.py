@@ -56,7 +56,9 @@ ANSWER_SYSTEM_PROMPT = (
     "Example: Q: Am I allergic to anything? Fact: Kavya is allergic to peanuts. A: You haven't mentioned any allergy of your own, but your friend Kavya is allergic to peanuts.\n"
     "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete.\n"
     "- Facts marked EARLIER VERSION were replaced by a newer fact. Answer from the newest fact unless the question asks about the past.\n"
-    "- Facts show the date they were recorded. Work out relative dates (today, tomorrow, days left) from the Today line.\n"
+    "- Facts show the date they were recorded. Work out relative dates (today, tomorrow, days left) from the Today line. "
+    "Describe anything recorded before the Today date in the past tense (you dropped it, you booked it), and keep the user's own reasons in their words (for example boring).\n"
+    "- Use people's names exactly as they are written in the facts. Never shorten a name, drop or guess a surname, or turn a handle into a different name; if a fact only has a first name or an @handle, use exactly that. When two people in the facts share a first name, use both full names so they cannot be confused.\n"
     "- Answer in one to three short sentences. Lead with the specific value the question asks for (the time, place, name or number) and leave out unrelated facts.\n"
     "- Last line: USED: followed by the ids of the facts you relied on, like USED: #12, #15 (write USED: none if you reply I don't know)."
 )

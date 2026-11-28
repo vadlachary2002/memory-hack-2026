@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from .confidential import is_hidden_from
 from .constants import MAX_RECALLED_FACTS, USER_ENTITY_ID, AttrKind, Predicate, QueryIntent, Tier
+from .names import expand_short_names
 from .persist import decode_attr_key, topic_tokens
 from .query import QueryPlan
 from .store import LedgerStore
@@ -169,4 +170,4 @@ class Recaller:
         label = kind if kind and kind != "attr" else row["predicate"]
         text = row["quote"] if row["predicate"] == Predicate.ATTRIBUTE.value else f'{row["object_text"]} (quote: {row["quote"]})'
         earlier = " [EARLIER VERSION, since replaced]" if fact.is_earlier else ""
-        return f"#{row['id']} {date} {who} | {label}: {text}{earlier}"
+        return expand_short_names(self.store, f"#{row['id']} {date} {who} | {label}: {text}{earlier}")

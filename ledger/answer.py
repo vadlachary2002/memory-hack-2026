@@ -11,6 +11,7 @@ from .constants import (
 )
 from .llm import CallBudget, LlmClient
 from .prompts import build_answer_messages, build_classify_messages
+from .names import expand_short_names
 from .query import QueryPlan, parse_question
 from .scrub import scrub_text
 from .recall import RecalledFact, Recaller, RecallResult
@@ -105,7 +106,7 @@ class Answerer:
         trace.append({"step": "answer", "mode": "llm", "used": sorted(used_ids)})
         if not text:
             return {"answer": NOTHING_STORED_ANSWER, "evidence": [], "trace": trace}
-        text = _limit_sentences(text)
+        text = expand_short_names(self.store, _limit_sentences(text))
         if _is_unknown(text):
             return {"answer": text or UNKNOWN_ANSWER, "evidence": [], "trace": trace}
         used = [fact for fact in recalled.facts if int(fact.row["id"]) in used_ids] or self._top_facts(recalled, FALLBACK_EVIDENCE_FACTS)
