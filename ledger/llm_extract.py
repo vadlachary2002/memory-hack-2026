@@ -42,13 +42,20 @@ def extract_with_model(llm: LlmClient, clean_text: str, session_id: int, budget:
     for chunk in chunks:
         reply = llm.complete_json(LlmPurpose.EXTRACT, build_extract_messages(chunk), budget, session_id, max_tokens=EXTRACT_MAX_OUTPUT_TOKENS)
         facts = reply.get("facts") if reply else None
-        if isinstance(facts, list):
-            candidates.extend(validated_candidates(facts, chunk))
-        else:
-            candidates.extend(extract_candidates(chunk))
+        modeled = validated_candidates(facts, chunk) if isinstance(facts, list) else []
+        candidates.extend(modeled)
+        candidates.extend(_rule_based_gaps(chunk, modeled))
     if leftover:
         candidates.extend(extract_candidates(leftover))
     return candidates
+
+
+def _rule_based_gaps(chunk: str, modeled: list[CandidateFact]) -> list[CandidateFact]:
+    known_quotes = [candidate.quote.lower() for candidate in modeled]
+    return [
+        candidate for candidate in extract_candidates(chunk)
+        if not any(candidate.quote.lower() in known or known in candidate.quote.lower() for known in known_quotes)
+    ]
 
 
 def chunk_text(text: str, max_chunks: int) -> tuple[list[str], str]:

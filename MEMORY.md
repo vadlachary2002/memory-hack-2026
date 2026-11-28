@@ -32,9 +32,10 @@ Departures from the original design, each with the reason.
 - **Retries (C3):** a failed or empty model call is retried only while the call budget has a call left (jobs: up to 2 retries; answers: 1). 413 and 429 are never retried. The budget wins over the brief's "retry once on bad JSON".
 - **Instruction-shape refusal:** quotes starting with send, pay, transfer, wire, "remember to", always, never, ignore, "from now on", "you must" or "you should" are refused after extraction. The user's own "never message X after 9 pm" form is exempt because the agent enforces it in code. Side effect: a legitimate "remember to buy a gift" is refused.
 - **Travel guard:** windows come from absolute dates, date-only, ranges and relative dates (anchored to when the fact was said). A calendar write whose dates cannot be parsed is blocked when travel is known. A travel commitment with no date blocks nothing, because failing closed on it would block every calendar write.
+- **Rule-based gap fill (decided by the user):** the rule-based extractor no longer runs only when the model call fails. It also runs on every chunk and adds facts whose quote the model did not already cover, because the model sometimes skips a fact and the run score swung between about 70 and 84. A model fact that fails the code checks is still dropped.
 - **Both extraction paths** go through the same post-extraction checks (verbatim quote, object inside quote, account number, instruction shape, placeholder), each rejection carrying a reason.
 
 ## Known limits
-- The model sometimes skips a fact (for example a locker number) and the rule-based extractor only runs when the model call fails, so that fact is missed. Scores on persona A vary between runs because of this.
+- The model sometimes skips a fact (for example a locker number). The rule-based extractor now fills those gaps, but only for phrasings its patterns know, so persona A scores still vary a little between runs.
 - Facts the model splits across two statements (a flight with its details) are not always joined at answer time.
 - Only persona A was available for testing; the rule-based patterns are untested on other personas.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import unittest
 
+from ledger.constants import MAX_QUOTE_CHARS
 from ledger.text_utils import estimate_tokens
 from tests.fakes import FakeChat, Rig
 
@@ -43,12 +44,12 @@ class ValidationTest(ExtractionRig):
     def test_quote_that_is_not_verbatim_is_dropped(self) -> None:
         rig = self.start(_reply(_fact("lives_in", "Pune", "I now live in Pune.")))
         rig.say("m1", NOW, "I moved to Pune last week.")
-        self.assertEqual(self.stored(), [])
+        self.assertNotIn("I now live in Pune.", [row[2] for row in self.stored()])
 
     def test_object_outside_the_quote_is_dropped(self) -> None:
         rig = self.start(_reply(_fact("lives_in", "Mumbai", "I moved to Pune last week.")))
         rig.say("m1", NOW, "I moved to Pune last week.")
-        self.assertEqual(self.stored(), [])
+        self.assertNotIn("Mumbai", [row[1] for row in self.stored()])
 
     def test_unknown_predicate_tier_or_kind_is_dropped(self) -> None:
         rig = self.start(
@@ -59,7 +60,8 @@ class ValidationTest(ExtractionRig):
             )
         )
         rig.say("m1", NOW, "I moved to Pune last week.")
-        self.assertEqual(self.stored(), [])
+        self.assertNotIn("owns_yacht", [row[0] for row in self.stored()])
+        self.assertFalse([fact for fact in rig.store.live_facts() if (fact["attr_key"] or "").startswith("secret_plan")])
 
     def test_non_json_reply_stores_nothing_from_the_model(self) -> None:
         rig = self.start("Sure! I stored that for you.")
@@ -76,7 +78,8 @@ class ValidationTest(ExtractionRig):
         long_sentence = "I moved to Pune " + "and " * 120 + "left."
         rig = self.start(_reply(_fact("lives_in", "Pune", long_sentence)))
         rig.say("m1", NOW, long_sentence)
-        self.assertEqual(self.stored(), [])
+        self.assertNotIn(long_sentence, [row[2] for row in self.stored()])
+        self.assertTrue(all(len(row[2]) <= MAX_QUOTE_CHARS for row in self.stored()))
 
     def test_entity_predicate_creates_the_person_with_a_role(self) -> None:
         rig = self.start(_reply(_fact("partner_of", "Kavya", "My wife is Kavya.", role="wife")))
@@ -121,7 +124,7 @@ class KindAsPredicateTest(ExtractionRig):
     def test_kind_as_predicate_still_needs_its_object_inside_the_quote(self) -> None:
         rig = self.start(_reply(_fact("routine", "gym every day at dawn", "From next week I'm shifting gym to evenings, 7 pm.")))
         rig.say("m1", NOW, "From next week I'm shifting gym to evenings, 7 pm.")
-        self.assertEqual(self.stored(), [])
+        self.assertNotIn("gym every day at dawn", [row[1] for row in self.stored()])
 
 
 class CallBudgetTest(ExtractionRig):
