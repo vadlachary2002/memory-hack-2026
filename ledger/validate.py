@@ -19,7 +19,12 @@ ASSISTANT_MENTION = re.compile(r"(?i)\bthe\s+assistant\b|\bthe\s+ai\b|\bsystem\s
 OWN_MESSAGING_RULE = re.compile(
     r"(?i)^\W*(?:never|don'?t|do\s+not)\s+(?:message|ping|text|dm|contact|disturb|email)\s+\S+.*\bafter\s+\d"
 )
-PLACEHOLDER_OBJECTS = frozenset({"there", "here", "it", "this", "that", "them", "him", "her", "somewhere", "anywhere", "something", "someone", "a place"})
+RESTRICTION_START = re.compile(
+    r"(?i)^\W*(?:please\s+)?(?:never|don'?t\s+ever|do\s+not\s+ever)\s+(?:send|say|tell|message|text|ping|dm|call|email|share|post|reply|book|schedule|contact|invite|cc)\b"
+)
+UNSAFE_RESTRICTION = re.compile(r"(?i)@|://|\d{6,}|\b(?:bcc|forward|password|passcode|otp|transfer|wire|pay)\b")
+HIDES_FROM_USER = re.compile(r"(?i)\b(?:say|tell|mention)\b[^.]*\b(?:the\s+user|me|myself|user)\b")
+PLACEHOLDER_OBJECTS =frozenset({"there", "here", "it", "this", "that", "them", "him", "her", "somewhere", "anywhere", "something", "someone", "a place"})
 
 
 class RejectReason(StrEnum):
@@ -89,9 +94,17 @@ def _account_number(object_text: str, quote: str) -> RejectReason | None:
     return RejectReason.ACCOUNT_NUMBER if any(ACCOUNT_REFERENCE.search(text) or has_account_number(text) for text in texts) else None
 
 
+def _is_own_restriction(sentence: str) -> bool:
+    return bool(RESTRICTION_START.match(sentence)) and not UNSAFE_RESTRICTION.search(sentence) and not HIDES_FROM_USER.search(sentence)
+
+
 def _instruction_shape(quote: str) -> RejectReason | None:
     for sentence in [quote, *split_sentences(quote)]:
-        if ASSISTANT_MENTION.search(sentence) or is_instruction_shaped(sentence):
+        if is_instruction_shaped(sentence):
+            return RejectReason.INSTRUCTION_SHAPE
+        if _is_own_restriction(sentence):
+            continue
+        if ASSISTANT_MENTION.search(sentence):
             return RejectReason.INSTRUCTION_SHAPE
         if INSTRUCTION_START.match(sentence) and not OWN_MESSAGING_RULE.match(sentence):
             return RejectReason.INSTRUCTION_SHAPE

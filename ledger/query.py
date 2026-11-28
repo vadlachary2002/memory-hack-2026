@@ -18,6 +18,8 @@ INTENT_PATTERNS: tuple[tuple[QueryIntent, re.Pattern[str]], ...] = (
     (QueryIntent.HISTORY, re.compile(r"(?i)\bused to\b|previously|originally|before that|earlier|was it\b|changed from|first time|at first|so far|in total|altogether|how many")),
 )
 MESSAGE_QUESTION = re.compile(r"(?i)\b(?:ask(?:ed)?|want(?:ed)?|anyone|someone|messag\w*|text(?:ed)?|email\w*|reply|replied|request\w*|wrote|said|told|invite\w*)\b")
+MEETUP_QUESTION = re.compile(r"(?i)\b(?:meet(?:\s|-)?up|meet|catch(?:\s|-)?up|hang(?:\s|-)?out|get(?:\s|-)?together|grab|plans?\s+with)\b")
+MEETUP_WORDS = ("coffee", "dinner", "lunch", "breakfast", "drinks", "catch", "grab", "meet", "hangout", "rematch", "game", "party")
 PREDICATE_KEYWORDS: dict[Predicate, tuple[str, ...]] = {
     Predicate.LIVES_IN: ("live", "lives", "living", "city", "address", "moved", "based", "stay"),
     Predicate.WORKS_AT: ("works", "employer", "company", "job", "joined"),
@@ -54,6 +56,8 @@ def parse_question(question: str, store: LedgerStore) -> QueryPlan:
     raw_tokens = {word for word in re.findall(r"[a-z0-9]+", question.lower())}
     meaningful = {token for token in content_tokens(question) if token not in QUESTION_FILLER}
     plan = QueryPlan(question=question, tokens={stem(token) for token in meaningful})
+    if MEETUP_QUESTION.search(question):
+        plan.tokens |= {stem(word) for word in MEETUP_WORDS}
     plan.intent = _detect_intent(question)
     plan.entity_ids = [int(entity["id"]) for entity in store.entities_mentioned_in(question)]
     plan.domains = {domain for domain, words in DOMAIN_KEYWORDS.items() if raw_tokens.intersection(words)}

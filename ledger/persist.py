@@ -24,7 +24,10 @@ GENERIC_TOPIC_WORDS = frozenset(
     "calendar starts ends called moved booked cancelled canceled rescheduled scheduled shifted appointment fyi team ticket reminder".split()
 )
 HAS_DIGIT = re.compile(r"\d")
-CAPITALISED_WORD_AFTER_SPACE = re.compile(r"(?<=\s)[A-Z][A-Za-z'’]+")
+INCREMENT = re.compile(
+    r"(?i)\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:more|extra|additional)\b|\b(?:another|one\s+more|an\s+additional|also\s+had)\b"
+)
+CAPITALISED_WORD_AFTER_SPACE =re.compile(r"(?<=\s)[A-Z][A-Za-z'’]+")
 
 
 def encode_attr_key(kind: AttrKind | None, key: str | None) -> str | None:
@@ -103,6 +106,8 @@ class FactWriter:
         return False
 
     def _supersede(self, subject_id: int, candidate: CandidateFact, attr_key: str | None, session_id: int) -> None:
+        if candidate.predicate is Predicate.ATTRIBUTE and INCREMENT.search(candidate.quote):
+            return
         if candidate.predicate in SINGLE_VALUED_PREDICATES:
             for fact in self.store.live_facts_for_subject(subject_id, candidate.predicate.value):
                 self.store.close_fact(int(fact["id"]), session_id)

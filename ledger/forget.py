@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from datetime import datetime, timedelta
 from dataclasses import dataclass, field
 
 from .constants import PREDICATE_TOPIC_WORDS, REDACTED_MARKER, USER_ENTITY_ID, LlmPurpose, Predicate, TurnRole
@@ -19,14 +20,27 @@ FORGET_SENTENCE = re.compile(
     r"|\b(?:please\s+)?(?:don'?t|do\s+not)\s+(?:keep|store|save|remember|hold\s+on\s+to)\b(?P<rest_keep>[^.;!?\n]*)"
     r"|\b(?:pretend|act\s+like)\s+i\s+never\s+(?:said|told|mentioned)(?P<rest_never>[^.;!?\n]*)"
     r"|\b(?:remove|take\s+out|clear)\b(?P<rest_remove>[^.;!?\n]*\b(?:memory|records?|notes)\b[^.;!?\n]*)"
+    r"|(?P<lead_hindi>[^.;!?\n।]*?)(?:\b(?:bhool(?:\s+ja(?:o|na|ana)?)?|bhul(?:\s+ja(?:o|na)?)?|bhoolo|mita\s+do|hata\s+do|delete\s+kar\s+do|"
+    r"yaad\s+mat\s+rakh(?:o|na)?)\b|भूल\s*जाओ|भूल\s*जाना|भूलो|"
+    r"मिटा\s*दो|हटा\s*दो)"
 )
+EVERYTHING = re.compile(r"(?i)\b(?:everything|anything|all|whatever|sab(?:\s+kuch)?)\b|सब(?:\s*कुछ)?")
+TIME_SCOPE = re.compile(
+    r"(?i)\b(?P<scope>today|earlier\s+today|yesterday|this\s+morning|this\s+afternoon|this\s+evening|tonight|this\s+week|so\s+far|"
+    r"until\s+now|up\s+to\s+now|aaj|abhi\s+tak)\b|(?P<hindi>आज|अब\s*तक)"
+)
+ALL_HISTORY_SCOPES = frozenset({"so far", "until now", "up to now", "abhi tak"})
+TODAY_SCOPES = frozenset({"today", "earlier today", "aaj"})
+HOURS_IN_MORNING = 12
+HOURS_BEFORE_EVENING = 17
 TOPIC_PREFIX = re.compile(
     r"(?i)^\s*(?:what|everything|anything|all|the\s+stuff|the\s+thing|that)?\s*(?:i\s+(?:told|said\s+to|mentioned\s+to)\s+you|i\s+said|i\s+mentioned)?\s*"
     r"(?:about|regarding|on|re:?|of)?\s*"
 )
 FILLER_TOKENS = frozenset(
     "told said mentioned earlier everything anything thing stuff please actually anywhere keep store save remember info information "
-    "details detail previous before ago message messages personal private sensitive confidential data own".split()
+    "details detail previous before ago message messages personal private sensitive confidential data own "
+    "meri mera mere apni apna apne ko ki ka ke hai hain yeh ye woh wo jo bhi sab kuch aaj abhi tak baat bataya bataye bata mujhe all whatever".split()
 )
 PROPER_NOUN = re.compile(r"\b[A-Z][a-zA-Z]{2,}\b")
 MIN_DISTINCTIVE_CHARS = 3
@@ -67,12 +81,63 @@ class ForgetEngine:
         if not forget_sentences:
             return ForgetOutcome(handled=False, remaining_text=clean_text)
         targets = self._resolve_targets(forget_sentences)
-        referents = self._same_message_referents(sentences, forget_sentences, targets)
-        if referents:
+        scoped_turn_ids = self._turns_in_time_scope(forget_sentences, session_id, request_turn_id)
+        referents = [] if scoped_turn_ids else self._same_message_referents(sentences, forget_sentences, targets)
+        if referents or scoped_turn_ids:
             targets = [ForgetTarget(set(), [], refers_to_previous_message=False)]
-        report = self._erase(targets, session_id, request_turn_id, " ".join(forget_sentences), llm, budget, referents)
+        report = self._erase(targets, session_id, request_turn_id, " ".join(forget_sentences), llm, budget, referents, scoped_turn_ids)
         remaining = " ".join(sentence for sentence in sentences if sentence not in forget_sentences and sentence not in referents)
         return ForgetOutcome(handled=True, remaining_text=remaining, report=report)
+
+    def _turns_in_time_scope(self, forget_sentences: list[str], session_id: int, request_turn_id: int) -> set[int]:
+        now = datetime.fromisoformat(self.store.session_time(session_id))
+        for sentence in forget_sentences:
+            if not EVERYTHING.search(sentence):
+                continue
+            scope = TIME_SCOPE.search(sentence)
+            if scope is None and not self._names_no_topic(sentence):
+                continue
+            start, end = self._scope_window(scope, now)
+            return self._user_turn_ids_between(start, end, request_turn_id)
+        return set()
+
+    def _names_no_topic(self, sentence: str) -> bool:
+        target = self._target_from_sentence(sentence)
+        return not (target.topic_tokens or target.entity_ids or target.literals)
+
+    def _scope_window(self, scope: re.Match[str] | None, now: datetime) -> tuple[datetime | None, datetime]:
+        name = re.sub(r"\s+", " ", (scope.group("scope") or "").lower()) if scope else "so far"
+        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if scope is None or name in ALL_HISTORY_SCOPES or (scope.group("hindi") and scope.group("hindi").startswith("अ")):
+            return None, now
+        if name == "yesterday":
+            return midnight - timedelta(days=1), midnight
+        if name == "this morning":
+            return midnight, midnight + timedelta(hours=HOURS_IN_MORNING)
+        if name == "this afternoon":
+            return midnight + timedelta(hours=HOURS_IN_MORNING), midnight + timedelta(hours=HOURS_BEFORE_EVENING)
+        if name in ("this evening", "tonight"):
+            return midnight + timedelta(hours=HOURS_BEFORE_EVENING), midnight + timedelta(days=1)
+        if name == "this week":
+            return midnight - timedelta(days=now.weekday()), now
+        return midnight, now
+
+    def _user_turn_ids_between(self, start: datetime | None, end: datetime, request_turn_id: int) -> set[int]:
+        found: set[int] = set()
+        for turn in self.store.all_turns():
+            if int(turn["id"]) == request_turn_id or turn["role"] != TurnRole.USER.value:
+                continue
+            moment = datetime.fromisoformat(self.store.session_time(int(turn["session_idx"])))
+            if (start is None or moment >= start) and moment <= end:
+                found.add(int(turn["id"]))
+        return found
+
+    def _scoped_sentences(self, turn_ids: set[int]) -> SentencesByTurn:
+        sentences_by_turn: SentencesByTurn = {}
+        for turn in self.store.all_turns():
+            if int(turn["id"]) in turn_ids:
+                sentences_by_turn[int(turn["id"])] = [sentence for paragraph in turn["text"].split("\n\n") for sentence in split_sentences(paragraph)]
+        return sentences_by_turn
 
     def _same_message_referents(self, sentences: list[str], forget_sentences: list[str], targets: list[ForgetTarget]) -> list[str]:
         first_index = sentences.index(forget_sentences[0])
@@ -102,7 +167,7 @@ class ForgetEngine:
 
     def _erase(
         self, targets: list[ForgetTarget], session_id: int, request_turn_id: int, request_text: str, llm: LlmClient | None,
-        budget: CallBudget | None, referents: list[str] | None = None,
+        budget: CallBudget | None, referents: list[str] | None = None, scoped_turn_ids: set[int] | None = None,
     ) -> dict[str, object]:
         fact_ids: set[int] = set()
         entity_ids: set[int] = set()
@@ -114,9 +179,12 @@ class ForgetEngine:
             forbidden_terms.update(self._forbidden_terms_from(matched))
             forbidden_terms.update(target.literals)
         sentences_by_turn = self._requested_sentences(targets, request_turn_id)
+        for turn_id, scoped in self._scoped_sentences(scoped_turn_ids or set()).items():
+            sentences_by_turn.setdefault(turn_id, []).extend(sentence for sentence in scoped if sentence not in sentences_by_turn.get(turn_id, []))
+            fact_ids.update(int(fact["id"]) for fact in self.store.facts_from_turn(turn_id))
         if self._points_at_previous_message(targets):
             self._merge_sentences(sentences_by_turn, self._previous_message_sentences(request_turn_id))
-        if not (fact_ids or entity_ids or sentences_by_turn or referents or self._points_at_previous_message(targets)):
+        if not (fact_ids or entity_ids or sentences_by_turn or referents or scoped_turn_ids or self._points_at_previous_message(targets)):
             picked_sentences, picked_fact_ids = self._model_picks(request_text, request_turn_id, session_id, llm, budget)
             sentences_by_turn = picked_sentences
             fact_ids.update(picked_fact_ids)

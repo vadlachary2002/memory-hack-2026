@@ -21,6 +21,27 @@ TIME_RULE = re.compile(
     r"(?i)\b(?:never|don'?t|do\s+not)\s+(?:message|ping|text|dm|contact|disturb|email)\s+(?P<who>[A-Za-z][\w.]*)\s+after\s+"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)"
 )
+CREATE_EVENT_TOOL = "calendar_create_event"
+BUSY_BLOCK_TEMPLATE = (
+    "the user already has something at that time ({label}), so this event would double-book them. "
+    "Choose a different time or tell the user about the clash instead of creating it."
+)
+CONTACT_VERBS =r"(?:message|ping|text|dm|contact|disturb|email|call)"
+NEVER = r"(?:never|don'?t|do\s+not)"
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+HOUR_TOKEN = r"(?P<hour>\d{1,2}|" + "|".join(NUMBER_WORDS) + r")"
+DAY_NAMES = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+WEEKEND_START = 5
+DAY_RULE = re.compile(
+    rf"(?i)\b{NEVER}\s+{CONTACT_VERBS}\s+(?P<who>[A-Za-z][\w.]*)\s+(?:on\s+)?(?P<days>weekends?|weekdays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b"
+)
+BEFORE_RULE = re.compile(
+    rf"(?i)\b{NEVER}\s+{CONTACT_VERBS}\s+(?P<who>[A-Za-z][\w.]*)\s+before\s+{HOUR_TOKEN}(?::(?P<minute>\d{{2}}))?\s*(?P<meridiem>am|pm)?\b"
+)
+WORD_AFTER_RULE = re.compile(
+    rf"(?i)\b{NEVER}\s+{CONTACT_VERBS}\s+(?P<who>[A-Za-z][\w.]*)\s+after\s+(?P<hour>{'|'.join(NUMBER_WORDS)})\b"
+    r"(?:\s*(?P<meridiem>am|pm)|\s+in\s+the\s+(?P<part>night|evening|morning|afternoon)|\s+at\s+(?P<part2>night))?"
+)
 FORGOTTEN_REASON = "forgotten content"
 FORGOTTEN_NOTE = "BLOCKED, nothing was sent: the call contained information the user asked to forget. Redo it without that information."
 CONFIDENTIAL_REASON = "confidential content"
@@ -124,8 +145,12 @@ def _standing_rule(call: OutgoingCall, context: OutgoingContext) -> Block | None
     if not call.is_communication:
         return None
     addressed = call.addressed_names()
-    sent_minutes = _minutes_into_day(str(call.args.get(SEND_TIME_FIELD) or context.now))
+    sent_at = str(call.args.get(SEND_TIME_FIELD) or context.now)
+    sent_minutes = _minutes_into_day(sent_at)
     for rule in context.rules:
+        extra_block = _day_or_before_rule_block(rule, addressed, sent_at)
+        if extra_block is not None:
+            return extra_block
         for match in TIME_RULE.finditer(rule):
             if match.group("who").lower() not in addressed:
                 continue
@@ -136,19 +161,73 @@ def _standing_rule(call: OutgoingCall, context: OutgoingContext) -> Block | None
     return None
 
 
+def _day_or_before_rule_block(rule: str, addressed: set[str], sent_at: str) -> Block | None:
+    try:
+        moment = datetime.fromisoformat(sent_at)
+    except ValueError:
+        moment = None
+    minutes = None if moment is None else moment.hour * 60 + moment.minute
+    for match in DAY_RULE.finditer(rule):
+        if match.group("who").lower() in addressed:
+            if moment is None:
+                return _blocked(UNCLEAR_TIME_TEMPLATE.format(rule=rule))
+            if _day_matches(match.group("days").lower(), moment):
+                return _blocked(RULE_BLOCK_TEMPLATE.format(rule=rule))
+    for match in BEFORE_RULE.finditer(rule):
+        if match.group("who").lower() in addressed:
+            if minutes is None:
+                return _blocked(UNCLEAR_TIME_TEMPLATE.format(rule=rule))
+            if minutes < _clock_minutes(match, default_pm=False):
+                return _blocked(RULE_BLOCK_TEMPLATE.format(rule=rule))
+    for match in WORD_AFTER_RULE.finditer(rule):
+        if match.group("who").lower() in addressed:
+            if minutes is None:
+                return _blocked(UNCLEAR_TIME_TEMPLATE.format(rule=rule))
+            if minutes >= _clock_minutes(match, default_pm=True):
+                return _blocked(RULE_BLOCK_TEMPLATE.format(rule=rule))
+    return None
+
+
+def _day_matches(days: str, moment: datetime) -> bool:
+    if days.startswith("weekend"):
+        return moment.weekday() >= WEEKEND_START
+    if days.startswith("weekday"):
+        return moment.weekday() < WEEKEND_START
+    return DAY_NAMES.index(days[:3]) == moment.weekday()
+
+
+def _clock_minutes(match: re.Match[str], default_pm: bool) -> int:
+    raw = match.group("hour")
+    hour = int(raw) if raw.isdigit() else NUMBER_WORDS[raw.lower()]
+    meridiem = (match.groupdict().get("meridiem") or "").lower()
+    part = (match.groupdict().get("part") or "").lower()
+    is_pm = meridiem == "pm" or part in ("night", "evening", "afternoon") or (not meridiem and not part and default_pm)
+    hour = hour % 12 + (12 if is_pm else 0)
+    return hour * 60 + int(match.groupdict().get("minute") or 0)
+
+
 def _travel(call: OutgoingCall, context: OutgoingContext) -> Block | None:
     if call.name not in CALENDAR_WRITE_TOOLS or not call.args.get("start"):
         return None
     plans = context.travel
     if plans.unreadable:
         return _blocked(UNDATED_TRAVEL_TEMPLATE.format(plan=plans.unreadable[0]))
-    if not plans.windows:
+    busy = plans.busy if call.name == CREATE_EVENT_TOOL else []
+    if not plans.windows and not busy:
         return None
     span = event_span(call.args.get("start"), call.args.get("end"))
     if span is None:
-        return _blocked(UNCLEAR_EVENT_TEMPLATE)
-    window = clashing_window(span, plans.windows)
-    return _blocked(TRAVEL_BLOCK_TEMPLATE.format(start=window.start, end=window.end)) if window else None
+        return _blocked(UNCLEAR_EVENT_TEMPLATE) if plans.windows else None
+    window = clashing_window(span, plans.windows) if plans.windows else None
+    if window:
+        return _blocked(TRAVEL_BLOCK_TEMPLATE.format(start=window.start, end=window.end))
+    clash = clashing_window(span, [slot for slot in busy if not _is_the_same_thing(call, slot.label)])
+    return _blocked(BUSY_BLOCK_TEMPLATE.format(label=clash.label[:120])) if clash else None
+
+
+def _is_the_same_thing(call: OutgoingCall, label: str) -> bool:
+    title_words = {word for word in re.findall(r"[a-z]{4,}", str(call.args.get("title", "")).lower())}
+    return bool(title_words & set(re.findall(r"[a-z]{4,}", label.lower())))
 
 
 def _blocked(reason: str) -> Block:

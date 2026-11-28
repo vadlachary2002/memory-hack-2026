@@ -23,7 +23,7 @@ TOP_FACTS_WITH_HISTORY = 6
 INTENT_KIND_BOOSTS: dict[QueryIntent, dict[str, float]] = {
     QueryIntent.IMPORTANCE: {
         AttrKind.IMPORTANT.value: 6.0, AttrKind.DEADLINE.value: 3.0, AttrKind.APPOINTMENT.value: 2.0,
-        AttrKind.STANDING_RULE.value: 1.0, AttrKind.TODO.value: 1.0,
+        AttrKind.STANDING_RULE.value: 5.0, AttrKind.TODO.value: 1.0,
     },
     QueryIntent.PENDING: {AttrKind.TODO.value: 5.0, AttrKind.APPOINTMENT.value: 1.5, AttrKind.DEADLINE.value: 1.5},
 }

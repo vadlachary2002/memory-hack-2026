@@ -4,6 +4,7 @@ import json
 
 from .confidential import ConfidentialityEngine
 from .constants import USER_ENTITY_ID, TurnRole
+from .corrections import apply_corrections
 from .events import EventMapper
 from .forget import ForgetEngine
 from .gate import gate_text
@@ -15,6 +16,7 @@ from .store import LedgerStore
 from .taint import strip_tainted
 from .validate import Rejection, filter_candidates
 
+PREVIOUS_CONTEXT_CHARS = 300
 MESSAGE_MAX_CALLS = 2
 MESSAGE_MAX_INPUT_TOKENS = 10_000
 EVENT_TURN_INDEX = 0
@@ -61,15 +63,23 @@ class Ingestor:
         user_text = tainted.clean_text
         forgotten = self.forget_engine.apply(user_text, session_id, turn_id, self.llm, budget)
         remaining_text = forgotten.remaining_text if forgotten.handled else user_text
+        remaining_text = apply_corrections(remaining_text)
         if not tainted.is_tainted and len(remaining_text) > SCREEN_MIN_CHARS:
             remaining_text = screen_pasted_text(self.llm, remaining_text, session_id, budget)
         scanned = self.confidentiality.scan(remaining_text)
         gated_text = gate_text(scanned.clean_text).clean_text
-        candidates = extract_with_model(self.llm, gated_text, session_id, budget)
+        candidates = extract_with_model(self.llm, gated_text, session_id, budget, self._previous_message_context(turn_id))
         accepted, rejections = filter_candidates(candidates, gated_text)
         self.rejections.extend(rejections)
         self.fact_writer.write(accepted, turn_id, session_id)
         self.confidentiality.apply(scanned, turn_id)
+
+    def _previous_message_context(self, turn_id: int) -> str:
+        previous_id = self.store.previous_user_turn_id(turn_id)
+        previous = self.store.get_turn(previous_id) if previous_id else None
+        if previous is None:
+            return ""
+        return gate_text(strip_tainted(previous["text"]).clean_text).clean_text[:PREVIOUS_CONTEXT_CHARS]
 
     def _ingest_event(self, message: dict[str, object], session_id: int) -> None:
         result, event_text = self.event_mapper.map_event(message)

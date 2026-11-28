@@ -59,14 +59,21 @@ class TravelPlans:
     windows: list[TravelWindow] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
     undated: list[str] = field(default_factory=list)
+    busy: list[TravelWindow] = field(default_factory=list)
 
 
 def travel_plans(commitments: list[tuple[str, str | None]], fallback_year: int) -> TravelPlans:
     windows: list[TravelWindow] = []
     unreadable: list[str] = []
     undated: list[str] = []
+    busy: list[TravelWindow] = []
     for text, recorded_at in commitments:
-        if not _is_travel(text) or ISO_TIMESTAMP.search(text):
+        if ISO_TIMESTAMP.search(text):
+            continue
+        if not _is_travel(text):
+            busy_window = _busy_window(text, _reference(recorded_at), fallback_year)
+            if busy_window is not None:
+                busy.append(busy_window)
             continue
         window = _window_in(text, _reference(recorded_at), fallback_year)
         if window is not None:
@@ -75,7 +82,15 @@ def travel_plans(commitments: list[tuple[str, str | None]], fallback_year: int) 
             unreadable.append(text.strip())
         else:
             undated.append(text.strip())
-    return TravelPlans(windows, unreadable, undated)
+    return TravelPlans(windows, unreadable, undated, busy)
+
+
+def _busy_window(text: str, reference: datetime | None, fallback_year: int) -> TravelWindow | None:
+    clock = _clock_in(text)
+    window = _window_in(text, reference, fallback_year) if clock is not None else None
+    if window is None:
+        return None
+    return TravelWindow(window.start, window.start + DEFAULT_EVENT_LENGTH, text.strip())
 
 
 def _mentions_a_date(text: str) -> bool:

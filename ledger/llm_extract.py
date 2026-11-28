@@ -38,11 +38,11 @@ MAX_ROLE_CHARS = 40
 STRIP_AROUND_OBJECT = " .,;:!?\"'"
 
 
-def extract_with_model(llm: LlmClient, clean_text: str, session_id: int, budget: CallBudget) -> list[CandidateFact]:
+def extract_with_model(llm: LlmClient, clean_text: str, session_id: int, budget: CallBudget, context: str = "") -> list[CandidateFact]:
     chunks, leftover = chunk_text(clean_text, budget.max_calls - budget.calls_used)
     candidates: list[CandidateFact] = []
     for chunk in chunks:
-        reply = llm.complete_json(LlmPurpose.EXTRACT, build_extract_messages(chunk), budget, session_id, max_tokens=EXTRACT_MAX_OUTPUT_TOKENS)
+        reply = llm.complete_json(LlmPurpose.EXTRACT, build_extract_messages(chunk, context), budget, session_id, max_tokens=EXTRACT_MAX_OUTPUT_TOKENS)
         facts = reply.get("facts") if reply else None
         modeled = validated_candidates(facts, chunk) if isinstance(facts, list) else []
         candidates.extend(modeled)
