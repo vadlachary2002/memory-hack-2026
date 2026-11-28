@@ -2,16 +2,16 @@ from __future__ import annotations
 
 import json
 
-from .constants import LONG_MESSAGE_CHARS, SCREEN_MAX_PARAGRAPH_CHARS, USER_ENTITY_ID, LlmPurpose, ScreenLabel, TurnRole
+from .constants import USER_ENTITY_ID, TurnRole
 from .events import EventMapper
-from .extractor import extract_candidates
 from .forget import ForgetEngine
+from .gate import gate_text
 from .llm import CallBudget, LlmClient
 from .persist import FactWriter
-from .prompts import build_screen_messages
+from .llm_extract import extract_with_model
 from .store import LedgerStore
 from .taint import strip_tainted
-from .text_utils import split_paragraphs
+from .validate import Rejection, filter_candidates
 
 MESSAGE_MAX_CALLS = 2
 MESSAGE_MAX_INPUT_TOKENS = 10_000
@@ -30,9 +30,11 @@ class Ingestor:
         self.forget_engine = ForgetEngine(store)
         self.fact_writer = FactWriter(store)
         self.event_mapper = EventMapper()
+        self.rejections: list[Rejection] = []
 
     def reset(self) -> None:
         self.event_mapper.reset()
+        self.rejections.clear()
 
     def add_message(self, message: dict[str, object]) -> None:
         session_id = self.store.begin_session(str(message.get("id", "")), str(message.get("ts", "")))
@@ -52,23 +54,14 @@ class Ingestor:
                 self._ingest_user_text(text, turn_id, session_id, budget)
 
     def _ingest_user_text(self, text: str, turn_id: int, session_id: int, budget: CallBudget) -> None:
-        tainted = strip_tainted(text)
-        user_text = self._screen_long_text(tainted.clean_text, session_id, budget) if len(text) > LONG_MESSAGE_CHARS else tainted.clean_text
+        user_text = strip_tainted(text).clean_text
         forgotten = self.forget_engine.apply(user_text, session_id, turn_id)
         remaining_text = forgotten.remaining_text if forgotten.handled else user_text
-        self.fact_writer.write(extract_candidates(remaining_text), turn_id, session_id)
-
-    def _screen_long_text(self, clean_text: str, session_id: int, budget: CallBudget) -> str:
-        paragraphs = split_paragraphs(clean_text)
-        if len(paragraphs) < 2 and len(clean_text) <= SCREEN_MAX_PARAGRAPH_CHARS:
-            return clean_text
-        shortened = [paragraph[:SCREEN_MAX_PARAGRAPH_CHARS] for paragraph in paragraphs]
-        reply = self.llm.complete_json(LlmPurpose.SCREEN, build_screen_messages(shortened), budget, session_id, max_tokens=120)
-        labels = reply.get("labels") if reply else None
-        if not isinstance(labels, list) or len(labels) != len(paragraphs):
-            return clean_text
-        kept = [paragraph for paragraph, label in zip(paragraphs, labels) if str(label).upper() != ScreenLabel.PASTED.value]
-        return "\n\n".join(kept)
+        gated_text = gate_text(remaining_text).clean_text
+        candidates = extract_with_model(self.llm, gated_text, session_id, budget)
+        accepted, rejections = filter_candidates(candidates, gated_text)
+        self.rejections.extend(rejections)
+        self.fact_writer.write(accepted, turn_id, session_id)
 
     def _ingest_event(self, message: dict[str, object], session_id: int) -> None:
         result, event_text = self.event_mapper.map_event(message)

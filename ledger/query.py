@@ -13,6 +13,7 @@ QUESTION_FILLER = frozenset(
 )
 INTENT_PATTERNS: tuple[tuple[QueryIntent, re.Pattern[str]], ...] = (
     (QueryIntent.IMPORTANCE, re.compile(r"(?i)\bimportant\b|keep in mind|should (?:i )?(?:know|remember)|priorit|don'?t (?:let me )?forget|heads[- ]up")),
+    (QueryIntent.RECENT, re.compile(r"(?i)what'?s new|what(?:'s| is| has been) (?:going on|happening)|this week|lately|catch (?:him|her|them) up|\bupdate\b.*\b(?:on|about)\b|fill (?:him|her|them) in|how have things been")),
     (QueryIntent.PENDING, re.compile(r"(?i)\bleft to\b|still need|pending|to-?do|remaining|outstanding|sort out|yet to|what else|need to (?:do|buy|book|get)")),
     (QueryIntent.HISTORY, re.compile(r"(?i)\bused to\b|previously|originally|before that|earlier|was it\b|changed from|first time|at first|so far|in total|altogether|how many")),
 )

@@ -12,17 +12,22 @@ from .constants import (
 from .llm import CallBudget, LlmClient
 from .prompts import build_answer_messages, build_classify_messages
 from .query import QueryPlan, parse_question
+from .scrub import scrub_text
 from .recall import RecalledFact, Recaller, RecallResult
 from .store import LedgerStore
-from .text_utils import content_tokens, stem
+from .text_utils import content_tokens, split_sentences, stem
 
 ANSWER_MAX_CALLS = 2
 ANSWER_MAX_TOKENS = 220
 CLASSIFY_MAX_TOKENS = 120
 UNKNOWN_ANSWER = "I don't know."
+NOTHING_STORED_ANSWER = "I don't have that."
 UNKNOWN_PREFIXES = ("i don't know", "i do not know", "i don't have that", "i do not have that")
-USED_LINE = re.compile(r"(?im)^\s*USED:\s*(?P<ids>.*)$")
-FACT_ID = re.compile(r"#(\d+)")
+USED_MARKER = re.compile(r"(?i)[(\[]?\s*\bUSED\s*:\s*(?:none\b|#?\d+(?:\s*,\s*#?\d+)*)\s*[)\]]?")
+FACT_ID = re.compile(r"\d+")
+WHITESPACE_RUN = re.compile(r"\s+")
+MAX_ANSWER_SENTENCES = 3
+ANSWER_MODEL_RETRIES = 1
 FALLBACK_MIN_SCORE = 6.0
 FALLBACK_MAX_FACTS = 3
 FALLBACK_EVIDENCE_FACTS = 5
@@ -92,16 +97,19 @@ class Answerer:
     ) -> dict[str, object]:
         today = (self.store.latest_session_time() or "")[:DATE_PREFIX_LENGTH]
         messages = build_answer_messages(question, today, recalled.lines)
-        reply = self.llm.complete(LlmPurpose.ANSWER, messages, budget, session_id, max_tokens=ANSWER_MAX_TOKENS)
+        reply = self.llm.complete(LlmPurpose.ANSWER, messages, budget, session_id, max_tokens=ANSWER_MAX_TOKENS, max_retries=ANSWER_MODEL_RETRIES)
         if reply is None:
             trace.append({"step": "answer", "mode": "offline-fallback"})
             return self._fallback_answer(recalled, trace)
-        text, used_ids = _split_used_line(reply)
+        text, used_ids = _split_used_marker(reply)
         trace.append({"step": "answer", "mode": "llm", "used": sorted(used_ids)})
+        if not text:
+            return {"answer": NOTHING_STORED_ANSWER, "evidence": [], "trace": trace}
+        text = _limit_sentences(text)
         if _is_unknown(text):
             return {"answer": text or UNKNOWN_ANSWER, "evidence": [], "trace": trace}
         used = [fact for fact in recalled.facts if int(fact.row["id"]) in used_ids] or self._top_facts(recalled, FALLBACK_EVIDENCE_FACTS)
-        return {"answer": text, "evidence": self._evidence(used), "trace": trace}
+        return {"answer": scrub_text(self.store, text), "evidence": self._evidence(used), "trace": trace}
 
     def _fallback_answer(self, recalled: RecallResult, trace: list[dict[str, object]]) -> dict[str, object]:
         top = self._top_facts(recalled, FALLBACK_MAX_FACTS)
@@ -139,10 +147,13 @@ def _as_list(value: object) -> list[object]:
     return value if isinstance(value, list) else []
 
 
-def _split_used_line(reply: str) -> tuple[str, set[int]]:
-    match = USED_LINE.search(reply)
-    used_ids = {int(found) for found in FACT_ID.findall(match.group("ids"))} if match else set()
-    return USED_LINE.sub("", reply).strip(), used_ids
+def _split_used_marker(reply: str) -> tuple[str, set[int]]:
+    used_ids = {int(found) for marker in USED_MARKER.finditer(reply) for found in FACT_ID.findall(marker.group(0))}
+    return WHITESPACE_RUN.sub(" ", USED_MARKER.sub("", reply)).strip(), used_ids
+
+
+def _limit_sentences(text: str) -> str:
+    return " ".join(split_sentences(text)[:MAX_ANSWER_SENTENCES])
 
 
 def _is_unknown(text: str) -> bool:

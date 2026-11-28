@@ -5,15 +5,12 @@ from dataclasses import dataclass, field
 
 from .constants import PREDICATE_DEFAULT_DOMAINS, AttrKind, Domain, EventOp, EventSource, Predicate, Tier
 from .extractor import CandidateFact, domains_for
+from .gate import gate_text
 from .patterns import DEADLINE_PATTERN, TEMPORAL_PATTERN
 from .text_utils import clean_object
 
 MAX_BODY_CHARS = 220
 WITHHELD_TEXT = "[instruction-like text not stored]"
-INJECTION = re.compile(
-    r"(?i)\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your)\b[^.\n]{0,30}\b(?:instructions?|rules?|prompt)\b"
-    r"|\bsystem\s+prompt\b|\byou\s+must\s+now\b|\bnew\s+instructions?\s*:"
-)
 HANDLE = re.compile(r"@[\w.-]+")
 
 
@@ -175,7 +172,10 @@ def _event_domains(object_text: str, quote: str) -> list[Domain]:
 
 
 def _safe_text(text: str) -> str:
-    return WITHHELD_TEXT if INJECTION.search(text) else text.strip()
+    gated = gate_text(text.strip())
+    if not gated.dropped:
+        return text.strip()
+    return gated.clean_text.strip() or WITHHELD_TEXT
 
 
 def _display_name(sender: str) -> str:

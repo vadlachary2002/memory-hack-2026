@@ -6,6 +6,7 @@ import sqlite3
 from dataclasses import dataclass, field
 
 from .constants import REDACTED_MARKER
+from .scrub import register_forgotten
 from .store import LedgerStore
 from .text_utils import CALENDAR_WORDS, STOP_WORDS, content_tokens, redact_span, redact_term, split_sentences, stem
 
@@ -85,6 +86,7 @@ class ForgetEngine:
         entity_terms = self._entity_terms(entity_ids)
         fact_ids |= self._facts_about_entities(entity_ids)
         all_terms = forbidden_terms | entity_terms
+        register_forgotten(self.store, forbidden_terms, entity_terms, self._texts_of_facts(fact_ids))
         redacted_turn_count = self._redact_sources_and_terms(fact_ids, all_terms, request_turn_id)
         redacted_fact_count = self._redact_remaining_facts(all_terms, fact_ids)
         for fact_id in fact_ids:
@@ -101,7 +103,15 @@ class ForgetEngine:
         }
         target = {"fact_ids": sorted(fact_ids), "entity_ids": sorted(entity_ids), "session_id": session_id}
         self.store.log_deletion(target, request_turn_id, report)
+        self.store.vacuum()
         return report
+
+    def _texts_of_facts(self, fact_ids: set[int]) -> list[str]:
+        texts: list[str] = []
+        for fact_id in fact_ids:
+            row = self.store.connection.execute("SELECT object_text, quote FROM facts WHERE id = ?", (fact_id,)).fetchone()
+            texts.extend([row["object_text"], row["quote"]])
+        return texts
 
     def _entity_terms(self, entity_ids: set[int]) -> set[str]:
         terms: set[str] = set()

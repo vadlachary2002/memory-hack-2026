@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 from collections.abc import Iterable
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 from .constants import USER_CANONICAL_NAME, USER_ENTITY_ID, REDACTED_MARKER, EntityType, LlmPurpose, Tier
 from .schema import DDL, connect, recreate_tables
 
+SCRUB_SALT_BYTES = 16
 LIVE_FACT_FILTER = "f.valid_to IS NULL AND f.erased_at IS NULL"
 
 
@@ -226,6 +228,33 @@ class LedgerStore:
     def update_turn_text(self, turn_id: int, text: str) -> None:
         with self.lock:
             self.connection.execute("UPDATE turns SET text = ?, redacted_at = ? WHERE id = ?", (text, utc_now(), turn_id))
+
+    def close(self) -> None:
+        with self.lock:
+            self.connection.close()
+
+    def vacuum(self) -> None:
+        with self.lock:
+            self.connection.execute("VACUUM")
+
+    def scrub_salt(self) -> str:
+        with self.lock:
+            row = self.connection.execute("SELECT salt FROM scrub_salt WHERE id = 1").fetchone()
+            if row is not None:
+                return row["salt"]
+            salt = secrets.token_hex(SCRUB_SALT_BYTES)
+            self.connection.execute("INSERT INTO scrub_salt (id, salt) VALUES (1, ?)", (salt,))
+            return salt
+
+    def add_scrub_digests(self, digests: Iterable[tuple[str, int]]) -> None:
+        with self.lock:
+            self.connection.executemany("INSERT OR IGNORE INTO scrub_digests (digest, word_count) VALUES (?, ?)", list(digests))
+
+    def scrub_digests_by_length(self) -> dict[int, set[str]]:
+        by_length: dict[int, set[str]] = {}
+        for row in self.connection.execute("SELECT digest, word_count FROM scrub_digests"):
+            by_length.setdefault(int(row["word_count"]), set()).add(row["digest"])
+        return by_length
 
     def log_deletion(self, target: dict[str, object], request_turn_id: int, report: dict[str, object]) -> int:
         with self.lock:

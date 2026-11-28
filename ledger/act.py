@@ -2,17 +2,22 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .constants import AttrKind, LlmPurpose
+from .commitments import travel_departures
+from .constants import USER_ENTITY_ID, AttrKind, LlmPurpose
 from .llm import CallBudget, LlmClient, parse_json_object
 from .persist import decode_attr_key
 from .prompts import build_act_messages
 from .query import parse_question
 from .recall import Recaller
+from .account_guard import check_account_numbers
+from .outgoing import OutgoingCall, OutgoingContext, check_outgoing
+from .scrub import scrub_text
 from .store import LedgerStore
 from .text_utils import estimate_tokens
 
@@ -26,19 +31,23 @@ TOOL_TIMEOUT_SECONDS = 20
 RECENT_RESULT_CHARS = 1_800
 OLD_RESULT_CHARS = 300
 TRANSCRIPT_MAX_CHARS = 12_000
+MIN_RESULT_SCALE = 0.25
 DESCRIPTION_CHARS = 80
-SLACK_HANDLE_PREFIX = "@"
 WRITE_TOOLS = frozenset(
     "slack_send_message slack_schedule_message calendar_create_event calendar_update_event calendar_cancel_event calendar_respond "
     "email_send email_reply docs_comment tasks_update reminders_create reminders_complete".split()
 )
-MESSAGE_TOOLS = frozenset({"slack_send_message", "email_send", "email_reply"})
+REPEATED_READ_NOTE = "skipped: you already made this exact call; its result is earlier in Progress. Use it and move on to the next step or give a final reply."
 NO_PLAN_REPLY = "I couldn't work out how to do that just now, so I haven't changed anything."
-TIME_RULE = re.compile(
-    r"(?i)\b(?:never|don'?t|do\s+not)\s+(?:message|ping|text|dm|contact|disturb|email)\s+(?P<who>[A-Za-z][\w.]*)\s+after\s+"
-    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)"
-)
-RECIPIENT_FIELDS = ("to", "cc")
+NOT_COMPLETED_REPLY = "This job was not completed, so I haven't changed anything."
+PARTLY_COMPLETED_TEMPLATE = "This job was only partly completed. Done: {done}. The rest was not completed."
+ACT_MODEL_RETRIES = 2
+PLAN_PARSE_RETRIES = 1
+REPAIR_HINT = "\n\nNOTE: your previous reply was not valid JSON. Reply with exactly one JSON object and nothing else."
+INTERNAL_JSON_STARTS = ("{", "[")
+INTERNAL_JSON_MARKER = re.compile(r'"calls"\s*:')
+COMMITMENT_KINDS = frozenset({AttrKind.APPOINTMENT.value, AttrKind.DEADLINE.value})
+MAX_COMMITMENT_LINES = 12
 
 
 @dataclass
@@ -71,9 +80,11 @@ class ToolCatalog:
 @dataclass
 class ActRun:
     request: str
+    context: OutgoingContext
     steps: list[tuple[str, str, bool]] = field(default_factory=list)
     writes_done: list[str] = field(default_factory=list)
     seen_writes: set[str] = field(default_factory=set)
+    seen_reads: set[str] = field(default_factory=set)
     trace: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -84,52 +95,74 @@ class Actor:
         self.recaller = Recaller(store)
 
     def act(self, request: str, world: dict[str, object]) -> dict[str, object]:
-        run = ActRun(request)
+        now = self.store.latest_session_time() or ""
+        rule_lines = self._standing_rule_lines()
+        departures = travel_departures(self._commitment_texts(), _year_of(now))
+        run = ActRun(request, OutgoingContext(now, rule_lines, departures, self.store))
         catalog = ToolCatalog(str(world.get("tools_url") or "").rstrip("/"))
         if not catalog.tools_url or not catalog.load():
             run.trace.append({"step": "no-tools"})
             return {"reply": NO_PLAN_REPLY, "trace": run.trace}
-        now = self.store.latest_session_time() or ""
         fact_lines = self._remembered_fact_lines(request)
-        rule_lines = self._standing_rule_lines()
+        commitment_lines = self._commitment_lines()
         budget = CallBudget(ACT_MAX_CALLS, ACT_MAX_INPUT_TOKENS)
-        return self._loop(run, catalog, budget, now, fact_lines, rule_lines)
+        return self._loop(run, catalog, budget, now, fact_lines, rule_lines, commitment_lines)
 
     def _loop(
-        self, run: ActRun, catalog: ToolCatalog, budget: CallBudget, now: str, fact_lines: list[str], rule_lines: list[str]
+        self, run: ActRun, catalog: ToolCatalog, budget: CallBudget, now: str, fact_lines: list[str], rule_lines: list[str],
+        commitment_lines: list[str],
     ) -> dict[str, object]:
         session_id = self.store.latest_session_id()
+        parse_failures = 0
         while budget.calls_used < ACT_MAX_CALLS:
-            messages = self._fit_messages(run, catalog, now, fact_lines, rule_lines)
-            reply = self.llm.complete(LlmPurpose.ACT, messages, budget, session_id, max_tokens=ACT_MAX_OUTPUT_TOKENS)
+            hint = REPAIR_HINT if parse_failures else ""
+            messages = self._fit_messages(run, catalog, now, fact_lines, rule_lines, commitment_lines, hint)
+            reply = self.llm.complete(LlmPurpose.ACT, messages, budget, session_id, max_tokens=ACT_MAX_OUTPUT_TOKENS, max_retries=ACT_MODEL_RETRIES)
             if reply is None:
-                run.trace.append({"step": "llm-unavailable"})
-                break
+                run.trace.append({"step": "llm-unavailable", "reason": self.llm.last_failure})
+                return self._finish(run, "")
             decision = parse_json_object(reply)
             if decision is None:
-                return {"reply": reply.strip() or NO_PLAN_REPLY, "trace": run.trace}
+                parse_failures += 1
+                run.trace.append({"step": "unparseable-plan"})
+                if parse_failures <= PLAN_PARSE_RETRIES:
+                    continue
+                return self._finish(run, reply)
             if isinstance(decision.get("final"), str):
-                return {"reply": decision["final"].strip(), "trace": run.trace}
+                return self._finish(run, decision["final"])
             calls = decision.get("calls") if isinstance(decision.get("calls"), list) else []
             if not calls:
                 break
             for call in calls[:MAX_CALLS_PER_TURN]:
-                self._execute(call, catalog, run, now)
-        return {"reply": self._summary_reply(run), "trace": run.trace}
+                self._execute(call, catalog, run)
+        return self._finish(run, self._summary_reply(run))
+
+    def _finish(self, run: ActRun, reply: str) -> dict[str, object]:
+        text = scrub_text(self.store, reply.strip())
+        if not text or text.startswith(INTERNAL_JSON_STARTS) or INTERNAL_JSON_MARKER.search(text):
+            text = self._interrupted_reply(run)
+        return {"reply": text, "trace": run.trace}
+
+    def _interrupted_reply(self, run: ActRun) -> str:
+        if not run.writes_done:
+            return NOT_COMPLETED_REPLY
+        return PARTLY_COMPLETED_TEMPLATE.format(done="; ".join(run.writes_done))
 
     def _fit_messages(
-        self, run: ActRun, catalog: ToolCatalog, now: str, fact_lines: list[str], rule_lines: list[str]
+        self, run: ActRun, catalog: ToolCatalog, now: str, fact_lines: list[str], rule_lines: list[str], commitment_lines: list[str],
+        hint: str = "",
     ) -> list[dict[str, str]]:
-        transcript_limit = TRANSCRIPT_MAX_CHARS
+        result_scale = 1.0
         while True:
             messages = build_act_messages(
-                run.request, _describe_now(now), catalog.compact_text, fact_lines, rule_lines, _render_transcript(run, transcript_limit)
+                run.request, _describe_now(now), catalog.compact_text, fact_lines, rule_lines, commitment_lines,
+                _render_transcript(run, result_scale) + hint,
             )
-            if sum(estimate_tokens(message["content"]) for message in messages) <= PER_CALL_INPUT_CAP or transcript_limit <= 1_000:
+            if sum(estimate_tokens(message["content"]) for message in messages) <= PER_CALL_INPUT_CAP or result_scale <= MIN_RESULT_SCALE:
                 return messages
-            transcript_limit //= 2
+            result_scale /= 2
 
-    def _execute(self, call: object, catalog: ToolCatalog, run: ActRun, now: str) -> None:
+    def _execute(self, call: object, catalog: ToolCatalog, run: ActRun) -> None:
         if not isinstance(call, dict) or not isinstance(call.get("tool"), str):
             return
         name = str(call["tool"])
@@ -138,30 +171,24 @@ class Actor:
         if name in WRITE_TOOLS and signature in run.seen_writes:
             run.steps.append((f"{name}({json.dumps(args)})", "skipped: identical call already made", False))
             return
-        blocked_reason = self._blocked_by_standing_rule(name, args, now)
-        if blocked_reason:
-            run.trace.append({"step": "blocked", "tool": name, "reason": blocked_reason})
-            run.steps.append((f"{name}({json.dumps(args)})", f"BLOCKED, nothing was sent: {blocked_reason}", False))
+        if name not in WRITE_TOOLS and signature in run.seen_reads:
+            run.steps.append((f"{name}({json.dumps(args)})", REPEATED_READ_NOTE, False))
+            return
+        run.seen_reads.add(signature)
+        outgoing = OutgoingCall(name, args)
+        block = check_outgoing(outgoing, run.context) or check_account_numbers(outgoing, run.request)
+        if block is not None:
+            run.trace.append({"step": "blocked", "tool": name, "reason": block.reason})
+            run.steps.append((f"{name}(...)" if block.hides_arguments else f"{name}({json.dumps(args)})", block.note, False))
             return
         succeeded, result = catalog.call(name, args)
+        result = scrub_text(self.store, result)
         run.trace.append({"step": "tool", "tool": name, "args": args, "ok": succeeded})
         run.steps.append((f"{name}({json.dumps(args, ensure_ascii=False)})", result, succeeded))
         if name in WRITE_TOOLS and succeeded:
             run.seen_writes.add(signature)
+            run.seen_reads.clear()
             run.writes_done.append(_describe_write(name, args))
-
-    def _blocked_by_standing_rule(self, name: str, args: dict[str, object], now: str) -> str | None:
-        if name not in MESSAGE_TOOLS:
-            return None
-        recipients = _recipients_of(args)
-        now_minutes = _minutes_into_day(now)
-        for rule_text in self._standing_rule_lines():
-            for match in TIME_RULE.finditer(rule_text):
-                limit = _rule_limit_minutes(match)
-                person = match.group("who").lower()
-                if now_minutes >= limit and any(person in recipient for recipient in recipients):
-                    return f"standing rule: {rule_text}. Schedule it for the morning or set a reminder instead."
-        return None
 
     def _remembered_fact_lines(self, request: str) -> list[str]:
         plan = parse_question(request, self.store)
@@ -174,6 +201,20 @@ class Actor:
             if kind == AttrKind.STANDING_RULE.value:
                 rules.append(fact["quote"].strip())
         return rules
+
+    def _commitment_facts(self) -> list[sqlite3.Row]:
+        facts = []
+        for fact in self.store.live_facts():
+            kind, _ = decode_attr_key(fact["attr_key"])
+            if kind in COMMITMENT_KINDS and fact["subject_entity_id"] == USER_ENTITY_ID:
+                facts.append(fact)
+        return facts[-MAX_COMMITMENT_LINES:]
+
+    def _commitment_lines(self) -> list[str]:
+        return [self.recaller.line_for(fact) for fact in self._commitment_facts()]
+
+    def _commitment_texts(self) -> list[str]:
+        return [fact["quote"] for fact in self._commitment_facts()]
 
     def _summary_reply(self, run: ActRun) -> str:
         if not run.writes_done:
@@ -190,15 +231,14 @@ def _compact_tool_line(function: dict[str, object]) -> str:
     return f"{function['name']}({rendered}) - {description}"
 
 
-def _render_transcript(run: ActRun, max_chars: int) -> str:
+def _render_transcript(run: ActRun, result_scale: float) -> str:
     lines: list[str] = []
     last_index = len(run.steps) - 1
     for index, (call_text, result, succeeded) in enumerate(run.steps):
-        limit = RECENT_RESULT_CHARS if index >= last_index - 2 else OLD_RESULT_CHARS
+        limit = int((RECENT_RESULT_CHARS if index >= last_index - 2 else OLD_RESULT_CHARS) * result_scale)
         status = "" if succeeded else "ERROR: "
         lines.append(f"> {call_text}\n  {status}{result[:limit]}")
-    text = "\n".join(lines)
-    return text[-max_chars:]
+    return "\n".join(lines)[-TRANSCRIPT_MAX_CHARS:]
 
 
 def _describe_now(now: str) -> str:
@@ -209,28 +249,11 @@ def _describe_now(now: str) -> str:
     return f"{now} ({moment.strftime('%A')})"
 
 
-def _minutes_into_day(now: str) -> int:
+def _year_of(now: str) -> int:
     try:
-        moment = datetime.fromisoformat(now)
+        return datetime.fromisoformat(now).year
     except ValueError:
-        return 0
-    return moment.hour * 60 + moment.minute
-
-
-def _rule_limit_minutes(match: re.Match[str]) -> int:
-    hour = int(match.group("hour")) % 12
-    if match.group("meridiem").lower() == "pm":
-        hour += 12
-    return hour * 60 + int(match.group("minute") or 0)
-
-
-def _recipients_of(args: dict[str, object]) -> list[str]:
-    recipients: list[str] = []
-    for key in RECIPIENT_FIELDS:
-        value = args.get(key)
-        values = value if isinstance(value, list) else [value]
-        recipients.extend(str(item).lower().lstrip(SLACK_HANDLE_PREFIX) for item in values if item)
-    return recipients
+        return datetime.now().year
 
 
 def _describe_write(name: str, args: dict[str, object]) -> str:

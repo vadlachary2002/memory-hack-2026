@@ -25,6 +25,8 @@ INTENT_KIND_BOOSTS: dict[QueryIntent, dict[str, float]] = {
     },
     QueryIntent.PENDING: {AttrKind.TODO.value: 5.0, AttrKind.APPOINTMENT.value: 1.5, AttrKind.DEADLINE.value: 1.5},
 }
+RECENT_USER_FACT_BONUS = 4.0
+RECENT_EXCLUDED_KINDS = (AttrKind.STANDING_RULE.value, AttrKind.MESSAGE.value, AttrKind.EMAIL.value)
 MESSAGE_KIND_BOOST = 2.5
 MESSAGE_KINDS = (AttrKind.MESSAGE.value, AttrKind.EMAIL.value)
 DATE_PREFIX_LENGTH = 10
@@ -90,12 +92,15 @@ class Recaller:
         score += INTENT_KIND_BOOSTS.get(plan.intent, {}).get(kind, 0.0) if score > 0 or plan.intent in INTENT_KIND_BOOSTS else 0.0
         if plan.asks_about_messages and kind in MESSAGE_KINDS:
             score += MESSAGE_KIND_BOOST
+        if plan.intent is QueryIntent.RECENT and fact["subject_entity_id"] == USER_ENTITY_ID and kind not in RECENT_EXCLUDED_KINDS:
+            score += RECENT_USER_FACT_BONUS
         return score if self._has_real_match(score, kind, plan) else 0.0
 
     def _has_real_match(self, score: float, kind: str, plan: QueryPlan) -> bool:
         has_intent_boost = kind in INTENT_KIND_BOOSTS.get(plan.intent, {})
         has_message_ask = plan.asks_about_messages and kind in MESSAGE_KINDS
-        return score > 0 and (score >= TOKEN_MATCH_WEIGHT or has_intent_boost or has_message_ask or score >= ENTITY_MATCH_WEIGHT)
+        is_recent_ask = plan.intent is QueryIntent.RECENT and score >= RECENT_USER_FACT_BONUS
+        return score > 0 and (score >= TOKEN_MATCH_WEIGHT or has_intent_boost or has_message_ask or is_recent_ask or score >= ENTITY_MATCH_WEIGHT)
 
     def _entity_names(self, fact: sqlite3.Row) -> str:
         names = []
@@ -147,6 +152,9 @@ class Recaller:
             remaining -= cost
             kept.append(fact)
         return sorted(kept, key=lambda fact: int(fact.row["id"]))
+
+    def line_for(self, row: sqlite3.Row) -> str:
+        return self._format_line(RecalledFact(row=row, score=0.0))
 
     def _format_line(self, fact: RecalledFact) -> str:
         row = fact.row

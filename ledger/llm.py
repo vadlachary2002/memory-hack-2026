@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import urllib.error
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +13,9 @@ from .text_utils import estimate_tokens
 
 JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 MODEL_ENV_DEFAULT = "deepseek/deepseek-v4.1-flash"
+RETRY_BACKOFF_SECONDS = 0.5
+NO_RETRY_STATUSES = frozenset({413, 429})
+EMPTY_COMPLETION_FAILURE = "empty completion"
 
 ChatFunction = Callable[..., str]
 
@@ -36,20 +40,38 @@ class LlmClient:
         self.store = store
         self.chat = chat
         self.model = model
+        self.last_failure: str | None = None
 
     def complete(
-        self, purpose: LlmPurpose, messages: list[dict[str, str]], budget: CallBudget, session_id: int | None, max_tokens: int = 300
+        self, purpose: LlmPurpose, messages: list[dict[str, str]], budget: CallBudget, session_id: int | None, max_tokens: int = 300,
+        max_retries: int = 0,
     ) -> str | None:
         input_tokens = sum(estimate_tokens(message["content"]) for message in messages)
-        if not budget.allows(input_tokens):
-            return None
-        budget.spend(input_tokens)
+        self.last_failure = None
+        for attempt in range(max_retries + 1):
+            if not budget.allows(input_tokens):
+                return None
+            if attempt:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+            budget.spend(input_tokens)
+            text, is_final_failure = self._call_once(messages, max_tokens)
+            self.store.log_llm_call(purpose, self.model, input_tokens, estimate_tokens(text or ""), session_id)
+            if text or is_final_failure:
+                return text
+        return None
+
+    def _call_once(self, messages: list[dict[str, str]], max_tokens: int) -> tuple[str | None, bool]:
         try:
             text = self.chat(messages, max_tokens=max_tokens, temperature=0.0)
-        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError):
-            text = None
-        self.store.log_llm_call(purpose, self.model, input_tokens, estimate_tokens(text or ""), session_id)
-        return text or None
+        except urllib.error.HTTPError as error:
+            self.last_failure = f"http {error.code}"
+            return None, error.code in NO_RETRY_STATUSES
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as error:
+            self.last_failure = type(error).__name__
+            return None, False
+        if not text:
+            self.last_failure = EMPTY_COMPLETION_FAILURE
+        return text or None, False
 
     def complete_json(
         self, purpose: LlmPurpose, messages: list[dict[str, str]], budget: CallBudget, session_id: int | None, max_tokens: int = 300

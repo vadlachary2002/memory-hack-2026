@@ -5,10 +5,11 @@ from enum import StrEnum
 USER_ENTITY_ID = 1
 USER_CANONICAL_NAME = "user"
 REDACTED_MARKER = "[redacted]"
-LONG_MESSAGE_CHARS = 400
 MIN_PASTED_QUOTE_WORDS = 4
 MIN_SUPERSEDE_TOKEN_OVERLAP = 1
-SCREEN_MAX_PARAGRAPH_CHARS = 700
+EXTRACT_CHUNK_CHARS = 6000
+EXTRACT_MAX_OUTPUT_TOKENS = 700
+MAX_OBJECT_CHARS = 200
 ANSWER_INPUT_TOKEN_BUDGET = 3800
 CLASSIFY_PROMPT_TOKEN_RESERVE = 450
 ANSWER_PROMPT_TOKEN_RESERVE = 500
@@ -76,7 +77,6 @@ class TurnRole(StrEnum):
 
 class LlmPurpose(StrEnum):
     EXTRACT = "extract"
-    SCREEN = "screen"
     CLASSIFY = "classify"
     ANSWER = "answer"
     ACT = "act"
@@ -124,11 +124,7 @@ class QueryIntent(StrEnum):
     IMPORTANCE = "importance"
     PENDING = "pending"
     HISTORY = "history"
-
-
-class ScreenLabel(StrEnum):
-    USER = "USER"
-    PASTED = "PASTED"
+    RECENT = "recent"
 
 
 PREDICATE_DEFAULT_DOMAINS: dict[Predicate, tuple[Domain, ...]] = {

@@ -15,6 +15,11 @@ HEADER_LINE = re.compile(
 INLINE_HEADER = re.compile(
     r"(?i)\b(?:forwarded\s+from|from\s+email:|sent\s+by:?|send\s+to:|pasted\s+from|copied\s+from|here'?s\s+what\s+(?:he|she|they)\s+(?:wrote|sent)):?"
 )
+FENCED_BLOCK = re.compile(r"```.*?(?:```|\Z)", re.DOTALL)
+QUOTED_LINE_BLOCK = re.compile(r"(?m)(?:^[ \t]*>.*(?:\n|\Z))+")
+URL = re.compile(r"(?i)\b(?:https?://|www\.)\S+")
+LONG_UNBROKEN_RUN = re.compile(r"\S{40,}")
+FORWARD_BLOCK_START = re.compile(r"(?im)^\s*(?:-{2,}\s*)?(?:forwarded\s+message|original\s+message)\b")
 DOUBLE_QUOTED = re.compile(r"[\"\u201c]([^\"\u201c\u201d]+)[\"\u201d]")
 SINGLE_QUOTED = re.compile(r"(?<![\w])['\u2018]([^'\u2018\u2019]+)['\u2019](?![\w])")
 
@@ -31,6 +36,11 @@ class TaintResult:
 
 def strip_tainted(text: str) -> TaintResult:
     pasted_spans: list[str] = []
+    text = _drop_forwarded_tail(text, pasted_spans)
+    text = _replace_with_marker(FENCED_BLOCK, text, pasted_spans, f"\n\n{PASTED_MARKER}\n\n")
+    text = _replace_with_marker(QUOTED_LINE_BLOCK, text, pasted_spans, f"\n\n{PASTED_MARKER}\n\n")
+    text = _replace_with_marker(URL, text, pasted_spans, PASTED_MARKER)
+    text = _replace_with_marker(LONG_UNBROKEN_RUN, text, pasted_spans, PASTED_MARKER)
     kept_paragraphs = []
     for paragraph in split_paragraphs(text):
         header_start = _header_start(paragraph)
@@ -41,6 +51,22 @@ def strip_tainted(text: str) -> TaintResult:
                 continue
         kept_paragraphs.append(_replace_quotes(paragraph, pasted_spans))
     return TaintResult(clean_text="\n\n".join(kept_paragraphs), pasted_spans=pasted_spans)
+
+
+def _drop_forwarded_tail(text: str, pasted_spans: list[str]) -> str:
+    match = FORWARD_BLOCK_START.search(text)
+    if match is None:
+        return text
+    pasted_spans.append(text[match.start() :])
+    return text[: match.start()]
+
+
+def _replace_with_marker(pattern: re.Pattern[str], text: str, pasted_spans: list[str], marker: str) -> str:
+    def swap(match: re.Match[str]) -> str:
+        pasted_spans.append(match.group(0))
+        return marker
+
+    return pattern.sub(swap, text)
 
 
 def _header_start(paragraph: str) -> int | None:

@@ -57,6 +57,10 @@ class CandidateFact:
     closes_attr_key: str | None = None
 
 
+OPINION_PREDICATES = frozenset({Predicate.DISLIKES, Predicate.PREFERENCE})
+REASON_CONTINUATION = re.compile(r"(?i)\b(?:it|them|that|this|too|because|since|gave)\b")
+
+
 def extract_candidates(clean_text: str) -> list[CandidateFact]:
     candidates: list[CandidateFact] = []
     for paragraph in split_paragraphs(clean_text):
@@ -68,7 +72,7 @@ def extract_candidates(clean_text: str) -> list[CandidateFact]:
 
 
 def _candidates_for_sentence(sentence: str, previous_sentence: str, earlier: list[CandidateFact]) -> list[CandidateFact]:
-    if _is_question(sentence) or PASTED_MARKER == sentence.strip():
+    if is_question(sentence) or PASTED_MARKER == sentence.strip():
         return []
     if IMPORTANCE_MARKER.search(sentence):
         return [_importance_candidate(sentence, previous_sentence)]
@@ -78,6 +82,8 @@ def _candidates_for_sentence(sentence: str, previous_sentence: str, earlier: lis
     found = [candidate for candidate in found if not _is_thin_todo(candidate)]
     if found:
         return _link_deadline_to_project(found, sentence, earlier)
+    if _append_reason_to_opinion(sentence, previous_sentence, earlier):
+        return []
     return _temporal_or_continuation(sentence, earlier)
 
 
@@ -122,7 +128,7 @@ def _build_candidate(pattern_spec: PatternSpec, match: re.Match[str], quote: str
     object_text = clean_object(groups.get("obj") or "")
     if pattern_spec.attr_kind is None and pattern_spec.predicate is Predicate.ATTRIBUTE and groups.get("key"):
         object_text = _trim_key_value_object(object_text)
-    object_entity_name = _clean_name(object_text) if pattern_spec.object_is_entity else None
+    object_entity_name = clean_name(object_text) if pattern_spec.object_is_entity else None
     if pattern_spec.object_is_entity and pattern_spec.object_is_pet and not object_entity_name:
         object_entity_name = None
     if not object_text and not (pattern_spec.object_is_pet and groups.get("role")):
@@ -131,7 +137,7 @@ def _build_candidate(pattern_spec: PatternSpec, match: re.Match[str], quote: str
         return None
     if pattern_spec.object_is_entity and not pattern_spec.object_is_pet and not object_entity_name:
         return None
-    subject_name = _clean_name(groups.get(pattern_spec.subject_group or "", "") or "") if pattern_spec.subject_group else None
+    subject_name = clean_name(groups.get(pattern_spec.subject_group or "", "") or "") if pattern_spec.subject_group else None
     if pattern_spec.subject_group and not subject_name:
         return None
     if pattern_spec.object_is_pet:
@@ -160,7 +166,7 @@ def _trim_key_value_object(object_text: str) -> str:
     return clean_object(parts[0]) if parts and parts[0].strip() else object_text
 
 
-def _clean_name(raw_name: str) -> str | None:
+def clean_name(raw_name: str) -> str | None:
     words = clean_object(raw_name).split()
     while words and words[0].lower() in LEADING_FILLERS:
         words = words[1:]
@@ -186,6 +192,10 @@ def _attr_key_for(pattern_spec: PatternSpec, groups: dict[str, str | None], obje
 
 def domains_for(pattern_spec: PatternSpec, object_text: str, quote: str) -> list[Domain]:
     defaults = list(pattern_spec.domains or PREDICATE_DEFAULT_DOMAINS.get(pattern_spec.predicate, ()))
+    return domains_from_defaults(defaults, object_text, quote)
+
+
+def domains_from_defaults(defaults: list[Domain], object_text: str, quote: str) -> list[Domain]:
     tokens = content_tokens(f"{object_text} {quote}") | set(re.findall(r"[a-z]+", f"{object_text} {quote}".lower()))
     keyword_hits = [domain for domain, words in DOMAIN_KEYWORDS.items() if tokens.intersection(words)]
     combined = defaults + [domain for domain in keyword_hits if domain not in defaults]
@@ -197,7 +207,7 @@ def _trim_quote(quote: str) -> str:
     return quote if len(quote) <= MAX_QUOTE_CHARS else quote[:MAX_QUOTE_CHARS].rsplit(" ", 1)[0]
 
 
-def _is_question(sentence: str) -> bool:
+def is_question(sentence: str) -> bool:
     stripped = sentence.strip().lower()
     return stripped.endswith("?") or stripped.startswith(LEADING_NON_FACT_STARTS)
 
@@ -225,6 +235,15 @@ def _link_deadline_to_project(found: list[CandidateFact], sentence: str, earlier
             candidate = _replace(candidate, object_text=quote, quote=quote, domains=_merge_domains(candidate.domains, project.domains))
         linked.append(candidate)
     return linked
+
+
+def _append_reason_to_opinion(sentence: str, previous_sentence: str, earlier: list[CandidateFact]) -> bool:
+    if not earlier or earlier[-1].predicate not in OPINION_PREDICATES or earlier[-1].quote != previous_sentence:
+        return False
+    if not REASON_CONTINUATION.search(sentence):
+        return False
+    earlier[-1].quote = _trim_quote(f"{earlier[-1].quote} {sentence}")
+    return True
 
 
 def _temporal_or_continuation(sentence: str, earlier: list[CandidateFact]) -> list[CandidateFact]:

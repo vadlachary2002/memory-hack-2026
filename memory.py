@@ -36,8 +36,8 @@ def llm(messages, max_tokens: int = 500, temperature: float = 0.2) -> str:
     """One chat completion through the allowed model. Do not call any other provider."""
     req = urllib.request.Request(
         f"{BASE_URL}/chat/completions",
-        data=json.dumps({"model": MODEL, "messages": messages,
-                         "max_tokens": max_tokens, "temperature": temperature}).encode(),
+        data=json.dumps({"model": MODEL, "messages": messages, "max_tokens": max_tokens,
+                         "temperature": temperature, "reasoning": {"effort": "none"}}).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"},
         method="POST")
     with urllib.request.urlopen(req, timeout=60) as r:

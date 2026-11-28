@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
-TABLE_NAMES = ("llm_calls", "deletions", "facts", "entities", "turns", "sessions")
+TABLE_NAMES = ("scrub_salt", "scrub_digests", "llm_calls", "deletions", "facts", "entities", "turns", "sessions")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -59,6 +59,16 @@ CREATE TABLE IF NOT EXISTS deletions (
     report_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS scrub_salt (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    salt TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scrub_digests (
+    digest TEXT PRIMARY KEY,
+    word_count INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS llm_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     purpose TEXT NOT NULL,
@@ -77,7 +87,8 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 def connect(path: str) -> sqlite3.Connection:
     connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
     connection.row_factory = sqlite3.Row
-    connection.execute("PRAGMA journal_mode=MEMORY")
+    connection.execute("PRAGMA secure_delete=ON")
+    connection.execute("PRAGMA journal_mode=DELETE")
     connection.execute("PRAGMA synchronous=OFF")
     return connection
 
