@@ -41,6 +41,40 @@ class GapFillWithLongModelQuotesTest(unittest.TestCase):
         self.assertEqual(sum("214" in text for text in self.stored_objects()), 1, self.stored_objects())
 
 
+class GapFillKeepsRulesWhenTheModelObjectIsShortTest(unittest.TestCase):
+    RULE_MESSAGE = "Ugh, almost pinged Nikhil just now. Note for future: never message Nikhil after 9 pm, he really hates late-night pings."
+
+    def setUp(self) -> None:
+        self.rig = Rig(FakeChat())
+
+    def tearDown(self) -> None:
+        self.rig.close()
+
+    def rules(self) -> list[str]:
+        return [fact["quote"] for fact in self.rig.store.live_facts() if "standing_rule" in str(fact["attr_key"])]
+
+    def test_a_short_model_object_inside_the_rule_does_not_hide_the_rule(self) -> None:
+        reply = json.dumps({"facts": [{"predicate": "attribute", "subject": "user", "object": "Nikhil", "quote": "Ugh, almost pinged Nikhil just now.", "tier": "durable", "key": "ping"}]})
+        self.rig.chat.responder = lambda messages: reply
+        self.rig.say("m1", NOW, self.RULE_MESSAGE)
+        self.assertEqual(len(self.rules()), 1, self.rules())
+
+    def test_a_long_model_quote_holding_the_rule_does_not_hide_the_rule(self) -> None:
+        reply = json.dumps({"facts": [{"predicate": "attribute", "subject": "user", "object": "Nikhil", "quote": self.RULE_MESSAGE, "tier": "durable", "key": "ping"}]})
+        self.rig.chat.responder = lambda messages: reply
+        self.rig.say("m1", NOW, self.RULE_MESSAGE)
+        self.assertEqual(len(self.rules()), 1, self.rules())
+
+    def test_a_rule_the_model_did_extract_is_not_duplicated(self) -> None:
+        reply = json.dumps({"facts": [{
+            "predicate": "preference", "subject": "user", "object": "never message Nikhil after 9 pm",
+            "quote": "Note for future: never message Nikhil after 9 pm, he really hates late-night pings.", "tier": "durable", "kind": "standing_rule",
+        }]})
+        self.rig.chat.responder = lambda messages: reply
+        self.rig.say("m1", NOW, self.RULE_MESSAGE)
+        self.assertEqual(len(self.rules()), 1, self.rules())
+
+
 class ToolCatalogRetryTest(unittest.TestCase):
     def test_a_tool_list_that_fails_to_load_is_retried_before_giving_up(self) -> None:
         catalog = ToolCatalog("http://tools.invalid/tools")

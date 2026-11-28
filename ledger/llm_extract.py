@@ -33,6 +33,7 @@ KINDED_PREDICATES = frozenset({Predicate.ATTRIBUTE, Predicate.PREFERENCE})
 WHITESPACE = re.compile(r"\s+")
 KEY_SLUG_WORDS = 2
 IMPORTANT_KEY_SLUG_WORDS = 4
+OBJECT_WORD = re.compile(r"[a-z0-9]+")
 MAX_ROLE_CHARS = 40
 STRIP_AROUND_OBJECT = " .,;:!?\"'"
 
@@ -52,15 +53,17 @@ def extract_with_model(llm: LlmClient, clean_text: str, session_id: int, budget:
 
 
 def _rule_based_gaps(chunk: str, modeled: list[CandidateFact]) -> list[CandidateFact]:
-    known_objects = [candidate.object_text.lower() for candidate in modeled]
-    return [
-        candidate for candidate in extract_candidates(chunk)
-        if not any(_objects_overlap(candidate.object_text.lower(), known) for known in known_objects)
-    ]
+    return [candidate for candidate in extract_candidates(chunk) if not _is_covered(candidate, modeled)]
 
 
-def _objects_overlap(first: str, second: str) -> bool:
-    return bool(first) and bool(second) and (first in second or second in first)
+def _is_covered(candidate: CandidateFact, modeled: list[CandidateFact]) -> bool:
+    quote, words = candidate.quote.lower(), set(OBJECT_WORD.findall(candidate.object_text.lower()))
+    return any(
+        (candidate.attr_kind is not AttrKind.STANDING_RULE or known.attr_kind is AttrKind.STANDING_RULE)
+        and (quote in known.quote.lower() or known.quote.lower() in quote)
+        and bool(words & set(OBJECT_WORD.findall(known.object_text.lower())))
+        for known in modeled
+    )
 
 
 def chunk_text(text: str, max_chunks: int) -> tuple[list[str], str]:
