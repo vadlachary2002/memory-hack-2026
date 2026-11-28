@@ -51,11 +51,15 @@ def extract_with_model(llm: LlmClient, clean_text: str, session_id: int, budget:
 
 
 def _rule_based_gaps(chunk: str, modeled: list[CandidateFact]) -> list[CandidateFact]:
-    known_quotes = [candidate.quote.lower() for candidate in modeled]
+    known_objects = [candidate.object_text.lower() for candidate in modeled]
     return [
         candidate for candidate in extract_candidates(chunk)
-        if not any(candidate.quote.lower() in known or known in candidate.quote.lower() for known in known_quotes)
+        if not any(_objects_overlap(candidate.object_text.lower(), known) for known in known_objects)
     ]
+
+
+def _objects_overlap(first: str, second: str) -> bool:
+    return bool(first) and bool(second) and (first in second or second in first)
 
 
 def chunk_text(text: str, max_chunks: int) -> tuple[list[str], str]:

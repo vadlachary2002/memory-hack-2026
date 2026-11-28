@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -44,6 +45,8 @@ NOT_COMPLETED_REPLY = "This job was not completed, so I haven't changed anything
 UNDATED_TRAVEL_NOTE = "NOTE: the date of this travel plan is not known ({plan}). Do not guess a date; mention it in your final reply."
 PARTLY_COMPLETED_TEMPLATE = "This job was only partly completed. Done: {done}. The rest was not completed."
 ACT_MODEL_RETRIES = 2
+TOOL_LOAD_ATTEMPTS = 3
+TOOL_LOAD_BACKOFF_SECONDS = 0.5
 PLAN_PARSE_RETRIES = 1
 REPAIR_HINT = "\n\nNOTE: your previous reply was not valid JSON. Reply with exactly one JSON object and nothing else."
 INTERNAL_JSON_STARTS = ("{", "[")
@@ -59,6 +62,14 @@ class ToolCatalog:
     compact_text: str = ""
 
     def load(self) -> bool:
+        for attempt in range(TOOL_LOAD_ATTEMPTS):
+            if attempt:
+                time.sleep(TOOL_LOAD_BACKOFF_SECONDS * attempt)
+            if self._load_once():
+                return True
+        return False
+
+    def _load_once(self) -> bool:
         try:
             with urllib.request.urlopen(self.tools_url, timeout=TOOL_TIMEOUT_SECONDS) as response:
                 tools = json.loads(response.read()).get("tools", [])
