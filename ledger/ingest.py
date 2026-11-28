@@ -10,6 +10,7 @@ from .gate import gate_text
 from .llm import CallBudget, LlmClient
 from .persist import FactWriter
 from .llm_extract import extract_with_model
+from .screen import SCREEN_MIN_CHARS, screen_pasted_text
 from .store import LedgerStore
 from .taint import strip_tainted
 from .validate import Rejection, filter_candidates
@@ -56,9 +57,12 @@ class Ingestor:
                 self._ingest_user_text(text, turn_id, session_id, budget)
 
     def _ingest_user_text(self, text: str, turn_id: int, session_id: int, budget: CallBudget) -> None:
-        user_text = strip_tainted(text).clean_text
+        tainted = strip_tainted(text)
+        user_text = tainted.clean_text
         forgotten = self.forget_engine.apply(user_text, session_id, turn_id, self.llm, budget)
         remaining_text = forgotten.remaining_text if forgotten.handled else user_text
+        if not tainted.is_tainted and len(remaining_text) > SCREEN_MIN_CHARS:
+            remaining_text = screen_pasted_text(self.llm, remaining_text, session_id, budget)
         scanned = self.confidentiality.scan(remaining_text)
         gated_text = gate_text(scanned.clean_text).clean_text
         candidates = extract_with_model(self.llm, gated_text, session_id, budget)

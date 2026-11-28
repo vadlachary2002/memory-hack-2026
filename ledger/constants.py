@@ -79,6 +79,7 @@ class LlmPurpose(StrEnum):
     EXTRACT = "extract"
     CLASSIFY = "classify"
     FORGET = "forget"
+    SCREEN = "screen"
     ANSWER = "answer"
     ACT = "act"
 
