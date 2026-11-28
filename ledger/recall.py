@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 
+from .confidential import is_hidden_from
 from .constants import MAX_RECALLED_FACTS, USER_ENTITY_ID, AttrKind, Predicate, QueryIntent, Tier
 from .persist import decode_attr_key, topic_tokens
 from .query import QueryPlan
@@ -54,17 +55,20 @@ class Recaller:
     def __init__(self, store: LedgerStore) -> None:
         self.store = store
 
-    def recall(self, plan: QueryPlan, token_budget: int) -> RecallResult:
-        scored = self._score_live_facts(plan)
+    def recall(self, plan: QueryPlan, token_budget: int, audience: frozenset[str] | None = None) -> RecallResult:
+        scored = self._score_live_facts(plan, audience)
         signal_facts = [fact for fact in scored if fact.score > 0]
         if not signal_facts:
             return RecallResult()
         ranked = sorted(signal_facts, key=lambda fact: (-fact.score, -int(fact.row["id"])))[:MAX_RECALLED_FACTS]
-        with_history = self._add_earlier_versions(ranked)
+        with_history = [fact for fact in self._add_earlier_versions(ranked) if self._is_visible(fact.row, audience)]
         return RecallResult(facts=self._fit_to_budget(with_history, token_budget), has_signal=True)
 
-    def _score_live_facts(self, plan: QueryPlan) -> list[RecalledFact]:
-        live_facts = self.store.live_facts()
+    def _is_visible(self, fact: sqlite3.Row, audience: frozenset[str] | None) -> bool:
+        return audience is None or not is_hidden_from(fact, audience)
+
+    def _score_live_facts(self, plan: QueryPlan, audience: frozenset[str] | None) -> list[RecalledFact]:
+        live_facts = [fact for fact in self.store.live_facts() if self._is_visible(fact, audience)]
         newest_id = max((int(fact["id"]) for fact in live_facts), default=1)
         scored: list[RecalledFact] = []
         for fact in live_facts:

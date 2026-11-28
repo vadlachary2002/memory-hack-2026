@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS facts (
     recorded_at TEXT NOT NULL,
     domain_json TEXT NOT NULL,
     tier TEXT NOT NULL,
+    confidential INTEGER NOT NULL DEFAULT 0,
+    share_with_json TEXT NOT NULL DEFAULT '[]',
     erased_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_facts_subject ON facts(subject_entity_id, predicate);
@@ -82,6 +84,19 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     created_at TEXT NOT NULL
 );
 """
+
+
+FACT_COLUMN_MIGRATIONS = (
+    ("confidential", "INTEGER NOT NULL DEFAULT 0"),
+    ("share_with_json", "TEXT NOT NULL DEFAULT '[]'"),
+)
+
+
+def add_missing_fact_columns(connection: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in connection.execute("PRAGMA table_info(facts)")}
+    for name, definition in FACT_COLUMN_MIGRATIONS:
+        if name not in existing:
+            connection.execute(f"ALTER TABLE facts ADD COLUMN {name} {definition}")
 
 
 def connect(path: str) -> sqlite3.Connection:

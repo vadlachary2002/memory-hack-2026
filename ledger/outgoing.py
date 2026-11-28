@@ -2,26 +2,32 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from .commitments import clashing_departure
+from .confidential import PrivateFact, fact_tokens, name_tokens
 from .scrub import find_forgotten
 from .store import LedgerStore
 
 READ_ONLY_VERBS = frozenset("list read get search find lookup".split())
 COMMUNICATION_APPS = frozenset({"slack", "email", "docs"})
 RECIPIENT_FIELDS = ("to", "cc", "bcc")
+GUEST_FIELD = "attendees"
 SEND_TIME_FIELD = "send_at"
 CALENDAR_WRITE_TOOLS = frozenset({"calendar_create_event", "calendar_update_event"})
-MENTION = re.compile(r"@([\w.\-]+)")
-NAME_TOKENS = re.compile(r"[^a-z0-9]+")
+MENTION = re.compile(r"(?<![\w.])@([\w.\-]+)")
 TIME_RULE = re.compile(
     r"(?i)\b(?:never|don'?t|do\s+not)\s+(?:message|ping|text|dm|contact|disturb|email)\s+(?P<who>[A-Za-z][\w.]*)\s+after\s+"
     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>am|pm)"
 )
 FORGOTTEN_REASON = "forgotten content"
 FORGOTTEN_NOTE = "BLOCKED, nothing was sent: the call contained information the user asked to forget. Redo it without that information."
+CONFIDENTIAL_REASON = "confidential content"
+CONFIDENTIAL_NOTE = (
+    "BLOCKED, nothing was sent: the call contained something the user asked to keep between us, and not everyone it reaches may know it. "
+    "Redo it without that information."
+)
 BLOCKED_NOTE_TEMPLATE = "BLOCKED, nothing was sent: {reason}"
 RULE_BLOCK_TEMPLATE = "standing rule: {rule}. Schedule it for the morning or set a reminder instead."
 UNCLEAR_TIME_TEMPLATE = "standing rule: {rule}. The send time could not be read, so it was not sent. Give an ISO 8601 send time or set a reminder."
@@ -41,6 +47,8 @@ class OutgoingContext:
     rules: list[str]
     departures: list[datetime]
     store: LedgerStore | None = None
+    private_facts: list[PrivateFact] = field(default_factory=list)
+    user_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -55,31 +63,55 @@ class OutgoingCall:
 
     @property
     def is_communication(self) -> bool:
-        return self.name.split("_")[0] in COMMUNICATION_APPS or any(field in self.args for field in RECIPIENT_FIELDS)
+        return self.name.split("_")[0] in COMMUNICATION_APPS or any(name in self.args for name in RECIPIENT_FIELDS)
+
+    @property
+    def reaches_others(self) -> bool:
+        return self.is_communication or bool(self.args.get(GUEST_FIELD))
 
     def addressed_names(self) -> set[str]:
         names: set[str] = set()
-        for field in RECIPIENT_FIELDS:
-            value = self.args.get(field)
-            for item in value if isinstance(value, list) else [value]:
-                if item:
-                    names.update(_name_tokens(str(item)))
-        for text in _strings(self.args):
-            for handle in MENTION.findall(text):
-                names.update(_name_tokens(handle))
+        for member in self._members(RECIPIENT_FIELDS):
+            names |= member
         return names
+
+    def audience(self) -> list[set[str]]:
+        return self._members((*RECIPIENT_FIELDS, GUEST_FIELD))
+
+    def _members(self, fields: tuple[str, ...]) -> list[set[str]]:
+        members: list[set[str]] = []
+        for field_name in fields:
+            value = self.args.get(field_name)
+            members.extend(name_tokens(str(item)) for item in (value if isinstance(value, list) else [value]) if item)
+        for text in _strings(self.args):
+            members.extend(name_tokens(handle) for handle in MENTION.findall(text))
+        return members
 
 
 def check_outgoing(call: OutgoingCall, context: OutgoingContext) -> Block | None:
     if call.is_read_only:
         return None
-    return _forgotten_content(call, context) or _standing_rule(call, context) or _travel(call, context)
+    return _forgotten_content(call, context) or _confidential(call, context) or _standing_rule(call, context) or _travel(call, context)
 
 
 def _forgotten_content(call: OutgoingCall, context: OutgoingContext) -> Block | None:
     if context.store is None or not find_forgotten(context.store, call.args):
         return None
     return Block(FORGOTTEN_REASON, FORGOTTEN_NOTE, hides_arguments=True)
+
+
+def _confidential(call: OutgoingCall, context: OutgoingContext) -> Block | None:
+    if not context.private_facts or not call.reaches_others:
+        return None
+    text_tokens = fact_tokens(" ".join(_strings(call.args)))
+    audience = call.audience()
+    for fact in context.private_facts:
+        if not fact.appears_in(text_tokens):
+            continue
+        allowed = context.user_names | fact.share_with
+        if not audience or any(not (member & allowed) for member in audience):
+            return Block(CONFIDENTIAL_REASON, CONFIDENTIAL_NOTE)
+    return None
 
 
 def _standing_rule(call: OutgoingCall, context: OutgoingContext) -> Block | None:
@@ -109,10 +141,6 @@ def _travel(call: OutgoingCall, context: OutgoingContext) -> Block | None:
 
 def _blocked(reason: str) -> Block:
     return Block(reason, BLOCKED_NOTE_TEMPLATE.format(reason=reason))
-
-
-def _name_tokens(text: str) -> set[str]:
-    return {token for token in NAME_TOKENS.split(text.lower()) if token}
 
 
 def _strings(value: object) -> Iterator[str]:

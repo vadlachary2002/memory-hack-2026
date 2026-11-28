@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .commitments import travel_departures
+from .confidential import name_tokens, private_facts, user_name_tokens
 from .constants import USER_ENTITY_ID, AttrKind, LlmPurpose
 from .llm import CallBudget, LlmClient, parse_json_object
 from .persist import decode_attr_key
@@ -48,6 +49,7 @@ INTERNAL_JSON_STARTS = ("{", "[")
 INTERNAL_JSON_MARKER = re.compile(r'"calls"\s*:')
 COMMITMENT_KINDS = frozenset({AttrKind.APPOINTMENT.value, AttrKind.DEADLINE.value})
 MAX_COMMITMENT_LINES = 12
+PRIVATE_COMMITMENT_TAG = "[PRIVATE: schedule around it, never mention it]"
 
 
 @dataclass
@@ -97,8 +99,9 @@ class Actor:
     def act(self, request: str, world: dict[str, object]) -> dict[str, object]:
         now = self.store.latest_session_time() or ""
         rule_lines = self._standing_rule_lines()
-        departures = travel_departures(self._commitment_texts(), _year_of(now))
-        run = ActRun(request, OutgoingContext(now, rule_lines, departures, self.store))
+        departures = travel_departures(self._commitment_texts(), _year_of(now), now=now)
+        context = OutgoingContext(now, rule_lines, departures, self.store, private_facts(self.store), user_name_tokens(self.store))
+        run = ActRun(request, context)
         catalog = ToolCatalog(str(world.get("tools_url") or "").rstrip("/"))
         if not catalog.tools_url or not catalog.load():
             run.trace.append({"step": "no-tools"})
@@ -192,7 +195,7 @@ class Actor:
 
     def _remembered_fact_lines(self, request: str) -> list[str]:
         plan = parse_question(request, self.store)
-        return self.recaller.recall(plan, FACT_TOKEN_BUDGET).lines
+        return self.recaller.recall(plan, FACT_TOKEN_BUDGET, audience=frozenset(name_tokens(request))).lines
 
     def _standing_rule_lines(self) -> list[str]:
         rules: list[str] = []
@@ -211,7 +214,11 @@ class Actor:
         return facts[-MAX_COMMITMENT_LINES:]
 
     def _commitment_lines(self) -> list[str]:
-        return [self.recaller.line_for(fact) for fact in self._commitment_facts()]
+        return [self._commitment_line(fact) for fact in self._commitment_facts()]
+
+    def _commitment_line(self, fact: sqlite3.Row) -> str:
+        line = self.recaller.line_for(fact)
+        return f"{line} {PRIVATE_COMMITMENT_TAG}" if fact["confidential"] else line
 
     def _commitment_texts(self) -> list[str]:
         return [fact["quote"] for fact in self._commitment_facts()]

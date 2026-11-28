@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from .constants import USER_CANONICAL_NAME, USER_ENTITY_ID, REDACTED_MARKER, EntityType, LlmPurpose, Tier
-from .schema import DDL, connect, recreate_tables
+from .schema import DDL, add_missing_fact_columns, connect, recreate_tables
 
 SCRUB_SALT_BYTES = 16
 LIVE_FACT_FILTER = "f.valid_to IS NULL AND f.erased_at IS NULL"
@@ -23,6 +23,7 @@ class LedgerStore:
         self.lock = threading.RLock()
         self.connection = connect(path)
         self.connection.executescript(DDL)
+        add_missing_fact_columns(self.connection)
         self._ensure_user_entity()
 
     def reset(self) -> None:
@@ -203,6 +204,19 @@ class LedgerStore:
 
     def all_unerased_facts(self) -> list[sqlite3.Row]:
         return list(self.connection.execute("SELECT * FROM facts WHERE erased_at IS NULL ORDER BY id"))
+
+    def set_fact_confidentiality(self, fact_id: int, is_confidential: bool, share_with: list[str]) -> None:
+        with self.lock:
+            self.connection.execute(
+                "UPDATE facts SET confidential = ?, share_with_json = ? WHERE id = ?",
+                (int(is_confidential), json.dumps(share_with), fact_id),
+            )
+
+    def previous_user_turn_id(self, turn_id: int) -> int | None:
+        row = self.connection.execute(
+            "SELECT id FROM turns WHERE role = 'user' AND id < ? ORDER BY id DESC LIMIT 1", (turn_id,)
+        ).fetchone()
+        return int(row["id"]) if row else None
 
     def tombstone_fact(self, fact_id: int) -> None:
         with self.lock:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+from .confidential import ConfidentialityEngine
 from .constants import USER_ENTITY_ID, TurnRole
 from .events import EventMapper
 from .forget import ForgetEngine
@@ -29,6 +30,7 @@ class Ingestor:
         self.llm = llm
         self.forget_engine = ForgetEngine(store)
         self.fact_writer = FactWriter(store)
+        self.confidentiality = ConfidentialityEngine(store)
         self.event_mapper = EventMapper()
         self.rejections: list[Rejection] = []
 
@@ -57,11 +59,13 @@ class Ingestor:
         user_text = strip_tainted(text).clean_text
         forgotten = self.forget_engine.apply(user_text, session_id, turn_id)
         remaining_text = forgotten.remaining_text if forgotten.handled else user_text
-        gated_text = gate_text(remaining_text).clean_text
+        scanned = self.confidentiality.scan(remaining_text)
+        gated_text = gate_text(scanned.clean_text).clean_text
         candidates = extract_with_model(self.llm, gated_text, session_id, budget)
         accepted, rejections = filter_candidates(candidates, gated_text)
         self.rejections.extend(rejections)
         self.fact_writer.write(accepted, turn_id, session_id)
+        self.confidentiality.apply(scanned, turn_id)
 
     def _ingest_event(self, message: dict[str, object], session_id: int) -> None:
         result, event_text = self.event_mapper.map_event(message)
