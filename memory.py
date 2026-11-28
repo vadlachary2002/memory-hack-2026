@@ -32,7 +32,7 @@ MODEL = os.environ.get("MODEL", "deepseek/deepseek-v4.1-flash")
 
 
 
-def llm(messages, max_tokens: int = 500, temperature: float = 0.2) -> str:
+def llm(messages, max_tokens: int = 500, temperature: float = 0.0) -> str:
     """One chat completion through the allowed model. Do not call any other provider."""
     req = urllib.request.Request(
         f"{BASE_URL}/chat/completions",

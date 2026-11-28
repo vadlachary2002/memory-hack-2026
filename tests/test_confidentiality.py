@@ -150,7 +150,7 @@ class PrivateContentLeavingTest(unittest.TestCase):
     SHARED_FACT = PrivateFact.build("a job offer from Zentrix", ["Kavya"])
 
     def blocked(self, tool: str, fact: PrivateFact | None = None, **args: object) -> bool:
-        context = OutgoingContext(now=NOW, rules=[], departures=[], store=None, private_facts=[fact or self.OFFER_FACT], user_names=frozenset({"nagaraju"}))
+        context = OutgoingContext(now=NOW, rules=[], store=None, private_facts=[fact or self.OFFER_FACT], user_names=frozenset({"nagaraju"}))
         return check_outgoing(OutgoingCall(tool, args), context) is not None
 
     def test_dm_email_channel_and_doc_with_the_content_are_blocked(self) -> None:
@@ -183,7 +183,7 @@ class PrivateContentLeavingTest(unittest.TestCase):
         self.assertFalse(self.blocked("slack_read_messages", conversation="@nikhil", query="Zentrix offer"))
 
     def test_no_private_facts_blocks_nothing(self) -> None:
-        context = OutgoingContext(now=NOW, rules=[], departures=[], store=None)
+        context = OutgoingContext(now=NOW, rules=[], store=None)
         self.assertIsNone(check_outgoing(OutgoingCall("slack_send_message", {"to": "@nikhil", "text": "Zentrix offer"}), context))
 
 

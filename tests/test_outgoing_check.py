@@ -25,7 +25,7 @@ def _rule_reply() -> str:
 
 
 def _context(now: str = LATE, rules: tuple[str, ...] = (RULE,)) -> OutgoingContext:
-    return OutgoingContext(now=now, rules=list(rules), departures=[], store=None)
+    return OutgoingContext(now=now, rules=list(rules), store=None)
 
 
 class StandingRuleAcrossChannelsTest(unittest.TestCase):

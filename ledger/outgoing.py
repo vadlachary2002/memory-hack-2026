@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .commitments import clashing_departure
+from .commitments import TravelPlans, clashing_window, event_span
 from .confidential import PrivateFact, fact_tokens, name_tokens
 from .scrub import find_forgotten
 from .store import LedgerStore
@@ -31,7 +31,13 @@ CONFIDENTIAL_NOTE = (
 BLOCKED_NOTE_TEMPLATE = "BLOCKED, nothing was sent: {reason}"
 RULE_BLOCK_TEMPLATE = "standing rule: {rule}. Schedule it for the morning or set a reminder instead."
 UNCLEAR_TIME_TEMPLATE = "standing rule: {rule}. The send time could not be read, so it was not sent. Give an ISO 8601 send time or set a reminder."
-TRAVEL_BLOCK_TEMPLATE = "the user is travelling (departure {departure:%Y-%m-%d %H:%M}); this event overlaps or follows it. Skip it and tell the user."
+TRAVEL_BLOCK_TEMPLATE = (
+    "the user is travelling ({start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M}); this event overlaps it. Skip it and tell the user."
+)
+UNDATED_TRAVEL_TEMPLATE = (
+    "the user has a travel plan with no readable date ({plan}), so calendar events cannot be checked against it. Do not change the calendar; tell the user."
+)
+UNCLEAR_EVENT_TEMPLATE = "the event time could not be read, and the user has travel planned. Give start and end as ISO 8601 or skip it and tell the user."
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,7 @@ class Block:
 class OutgoingContext:
     now: str
     rules: list[str]
-    departures: list[datetime]
+    travel: TravelPlans = field(default_factory=TravelPlans)
     store: LedgerStore | None = None
     private_facts: list[PrivateFact] = field(default_factory=list)
     user_names: frozenset[str] = frozenset()
@@ -133,10 +139,16 @@ def _standing_rule(call: OutgoingCall, context: OutgoingContext) -> Block | None
 def _travel(call: OutgoingCall, context: OutgoingContext) -> Block | None:
     if call.name not in CALENDAR_WRITE_TOOLS or not call.args.get("start"):
         return None
-    departure = clashing_departure(call.args.get("start"), call.args.get("end"), context.departures)
-    if departure is None:
+    plans = context.travel
+    if plans.unreadable:
+        return _blocked(UNDATED_TRAVEL_TEMPLATE.format(plan=plans.unreadable[0]))
+    if not plans.windows:
         return None
-    return _blocked(TRAVEL_BLOCK_TEMPLATE.format(departure=departure))
+    span = event_span(call.args.get("start"), call.args.get("end"))
+    if span is None:
+        return _blocked(UNCLEAR_EVENT_TEMPLATE)
+    window = clashing_window(span, plans.windows)
+    return _blocked(TRAVEL_BLOCK_TEMPLATE.format(start=window.start, end=window.end)) if window else None
 
 
 def _blocked(reason: str) -> Block:

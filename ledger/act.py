@@ -8,7 +8,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .commitments import travel_departures
+from .commitments import travel_plans
 from .confidential import name_tokens, private_facts, user_name_tokens
 from .constants import USER_ENTITY_ID, AttrKind, LlmPurpose
 from .llm import CallBudget, LlmClient, parse_json_object
@@ -99,8 +99,8 @@ class Actor:
     def act(self, request: str, world: dict[str, object]) -> dict[str, object]:
         now = self.store.latest_session_time() or ""
         rule_lines = self._standing_rule_lines()
-        departures = travel_departures(self._commitment_texts(), _year_of(now), now=now)
-        context = OutgoingContext(now, rule_lines, departures, self.store, private_facts(self.store), user_name_tokens(self.store))
+        travel = travel_plans(self._commitment_records(), _year_of(now))
+        context = OutgoingContext(now, rule_lines, travel, self.store, private_facts(self.store), user_name_tokens(self.store))
         run = ActRun(request, context)
         catalog = ToolCatalog(str(world.get("tools_url") or "").rstrip("/"))
         if not catalog.tools_url or not catalog.load():
@@ -220,8 +220,8 @@ class Actor:
         line = self.recaller.line_for(fact)
         return f"{line} {PRIVATE_COMMITMENT_TAG}" if fact["confidential"] else line
 
-    def _commitment_texts(self) -> list[str]:
-        return [fact["quote"] for fact in self._commitment_facts()]
+    def _commitment_records(self) -> list[tuple[str, str]]:
+        return [(fact["quote"], self.store.session_time(fact["session_idx"])) for fact in self._commitment_facts()]
 
     def _summary_reply(self, run: ActRun) -> str:
         if not run.writes_done:
