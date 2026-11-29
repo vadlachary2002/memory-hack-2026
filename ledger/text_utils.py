@@ -77,3 +77,16 @@ def redact_span(text: str, span: str) -> str:
     if not span.strip():
         return text
     return re.sub(re.escape(span.strip()), REDACTED_MARKER, text, flags=re.IGNORECASE)
+
+
+def is_identifying_word(token: str, sentence: str) -> bool:
+    """True for words that point at something specific: numbers, codes and mid-sentence proper nouns."""
+    if "'" in token:
+        return False
+    if any(character.isdigit() for character in token):
+        return True
+    for match in re.finditer(rf"(?i)\b{re.escape(token)}\b", sentence):
+        is_sentence_start = not sentence[: match.start()].strip(" \"'([-")
+        if match.group(0)[0].isupper() and not is_sentence_start:
+            return True
+    return False

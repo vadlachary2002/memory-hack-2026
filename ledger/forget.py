@@ -13,7 +13,7 @@ from .prompts import build_forget_match_messages
 from .scrub import register_forgotten
 from .secret_shapes import secret_tokens
 from .store import LedgerStore
-from .text_utils import CALENDAR_WORDS, STOP_WORDS, contains_term, content_tokens, redact_span, redact_term, split_sentences, stem
+from .text_utils import CALENDAR_WORDS, STOP_WORDS, contains_term, content_tokens, is_identifying_word, redact_span, redact_term, split_sentences, stem
 
 FORGET_SENTENCE = re.compile(
     r"(?i)\b(?:forget|erase|delete|wipe|purge|scrap|disregard)\b(?P<rest>[^.;!?\n]*)"
@@ -195,7 +195,7 @@ class ForgetEngine:
         entity_ids |= self._entities_used_only_by(fact_ids) | self._entities_named_only_in(sentence_texts, fact_ids)
         entity_terms = self._entity_terms(entity_ids)
         fact_ids |= self._facts_about_entities(entity_ids)
-        forbidden_terms.update(self._distinctive_terms(sentence_texts + self._texts_of_facts(fact_ids), request_text, request_turn_id))
+        forbidden_terms.update(self._distinctive_terms(sentence_texts + self._texts_of_facts(fact_ids), request_text, request_turn_id, self._value_words(fact_ids)))
         all_terms = forbidden_terms | entity_terms
         register_forgotten(self.store, forbidden_terms, entity_terms, self._texts_of_facts(fact_ids) + sentence_texts)
         redacted_turn_count = self._redact_sources_and_terms(fact_ids, all_terms, request_turn_id, sentences_by_turn)
@@ -222,7 +222,7 @@ class ForgetEngine:
         ignored = STOP_WORDS | CALENDAR_WORDS | FILLER_TOKENS
         return {match.group(0) for match in PROPER_NOUN.finditer(phrase) if match.group(0).lower() not in ignored}
 
-    def _distinctive_terms(self, sentences: list[str], request_text: str, request_turn_id: int) -> set[str]:
+    def _distinctive_terms(self, sentences: list[str], request_text: str, request_turn_id: int, value_words: set[str]) -> set[str]:
         request_stems = {stem(token) for token in content_tokens(request_text)}
         kept_stems = {
             stem(token)
@@ -234,7 +234,12 @@ class ForgetEngine:
         return {
             token for sentence in sentences for token in content_tokens(sentence)
             if len(token) >= MIN_DISTINCTIVE_CHARS and token not in FILLER_TOKENS and stem(token) not in known_stems
+            and "'" not in token and (not value_words or token in value_words or is_identifying_word(token, sentence))
         }
+
+    def _value_words(self, fact_ids: set[int]) -> set[str]:
+        rows = [self.store.connection.execute("SELECT object_text FROM facts WHERE id = ?", (fact_id,)).fetchone() for fact_id in fact_ids]
+        return {token for row in rows if row is not None for token in content_tokens(row["object_text"])}
 
     def _entities_named_only_in(self, sentences: list[str], fact_ids: set[int]) -> set[int]:
         named = {int(entity["id"]) for sentence in sentences for entity in self.store.entities_mentioned_in(sentence)}
