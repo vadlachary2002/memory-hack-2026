@@ -253,16 +253,46 @@ class LedgerStore:
                 "UPDATE facts SET object_text = ?, quote = ?, attr_key = NULL, erased_at = ? WHERE id = ?",
                 (REDACTED_MARKER, REDACTED_MARKER, utc_now(), fact_id),
             )
+            self.delete_fact_vectors([fact_id])
 
     def redact_fact_text(self, fact_id: int, object_text: str, quote: str) -> None:
         with self.lock:
             self.connection.execute("UPDATE facts SET object_text = ?, quote = ? WHERE id = ?", (object_text, quote, fact_id))
+            self.delete_fact_vectors([fact_id])
 
     def tombstone_entity(self, entity_id: int) -> None:
         with self.lock:
             self.connection.execute(
                 "UPDATE entities SET canonical_name = ?, aliases_json = '[]', role_json = '[]', erased_at = ? WHERE id = ?",
                 (REDACTED_MARKER, utc_now(), entity_id),
+            )
+            touching = self.connection.execute(
+                "SELECT id FROM facts WHERE subject_entity_id = ? OR object_entity_id = ?", (entity_id, entity_id)
+            ).fetchall()
+            self.delete_fact_vectors([int(row["id"]) for row in touching])
+
+    def fact_vectors(self, fact_ids: Iterable[int]) -> dict[int, tuple[str, bytes]]:
+        ids = list(fact_ids)
+        if not ids:
+            return {}
+        placeholders = ",".join("?" * len(ids))
+        rows = self.connection.execute(f"SELECT * FROM fact_vectors WHERE fact_id IN ({placeholders})", ids)
+        return {int(row["fact_id"]): (row["text_digest"], bytes(row["vector"])) for row in rows}
+
+    def put_fact_vectors(self, entries: Iterable[tuple[int, str, bytes]]) -> None:
+        with self.lock:
+            self.connection.executemany(
+                "INSERT OR REPLACE INTO fact_vectors (fact_id, text_digest, vector) VALUES (?, ?, ?)", list(entries)
+            )
+
+    def delete_fact_vectors(self, fact_ids: Iterable[int]) -> None:
+        with self.lock:
+            self.connection.executemany("DELETE FROM fact_vectors WHERE fact_id = ?", [(fact_id,) for fact_id in fact_ids])
+
+    def delete_vectors_of_dead_facts(self) -> None:
+        with self.lock:
+            self.connection.execute(
+                "DELETE FROM fact_vectors WHERE fact_id NOT IN (SELECT id FROM facts WHERE erased_at IS NULL)"
             )
 
     def all_turns(self) -> list[sqlite3.Row]:

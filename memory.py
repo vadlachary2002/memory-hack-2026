@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import urllib.request
 
 from ledger.act import Actor
@@ -19,6 +20,7 @@ from ledger.answer import Answerer
 from ledger.ingest import Ingestor
 from ledger.llm import LlmClient
 from ledger.store import LedgerStore
+from ledger.vectors import SHARED_EMBEDDER
 
 BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
 API_KEY = os.environ.get("OPENAI_API_KEY", "")
@@ -54,6 +56,7 @@ class MemorySystem:
         self.ingestor = Ingestor(self.store, self.llm_client)
         self.answerer = Answerer(self.store, self.llm_client)
         self.actor = Actor(self.store, self.llm_client)
+        threading.Thread(target=SHARED_EMBEDDER.warm_up, daemon=True).start()
 
     def reset(self) -> None:
         """Wipe everything. Called once before a run starts."""

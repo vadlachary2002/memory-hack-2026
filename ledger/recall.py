@@ -4,6 +4,7 @@ import json
 import sqlite3
 from dataclasses import dataclass, field
 
+from .bm25 import bm25_scores
 from .confidential import is_hidden_from
 from .constants import MAX_RECALLED_FACTS, USER_ENTITY_ID, AttrKind, Predicate, QueryIntent, Tier
 from .names import expand_short_names
@@ -11,6 +12,7 @@ from .persist import decode_attr_key, topic_tokens
 from .query import QueryPlan
 from .store import LedgerStore
 from .text_utils import content_tokens, estimate_tokens, stem
+from .vectors import SHARED_EMBEDDER, FactVectorIndex, TextEmbedder
 
 TOKEN_MATCH_WEIGHT = 3.0
 ENTITY_MATCH_WEIGHT = 4.0
@@ -32,6 +34,20 @@ RECENT_EXCLUDED_KINDS = (AttrKind.STANDING_RULE.value, AttrKind.MESSAGE.value, A
 MESSAGE_KIND_BOOST = 2.5
 MESSAGE_KINDS = (AttrKind.MESSAGE.value, AttrKind.EMAIL.value)
 DATE_PREFIX_LENGTH = 10
+BM25_WEIGHT = 2.0
+SEMANTIC_WEIGHT = 3.0
+SEMANTIC_WINDOW = 0.08
+SEMANTIC_ADMIT_FLOOR = 0.55
+SEMANTIC_SIGNAL_FLOOR = 0.6
+SEMANTIC_TOP_K = 6
+
+
+@dataclass(frozen=True)
+class RetrievalSignals:
+    bm25: dict[int, float] = field(default_factory=dict)
+    semantic: dict[int, float] = field(default_factory=dict)
+    semantic_admits: frozenset[int] = frozenset()
+    semantic_signals: frozenset[int] = frozenset()
 
 
 @dataclass
@@ -53,13 +69,14 @@ class RecallResult:
 
 
 class Recaller:
-    def __init__(self, store: LedgerStore) -> None:
+    def __init__(self, store: LedgerStore, embedder: TextEmbedder = SHARED_EMBEDDER) -> None:
         self.store = store
+        self.vector_index = FactVectorIndex(store, embedder)
 
     def recall(self, plan: QueryPlan, token_budget: int, audience: frozenset[str] | None = None) -> RecallResult:
-        scored = self._score_live_facts(plan, audience)
+        scored, has_signal = self._score_live_facts(plan, audience)
         signal_facts = [fact for fact in scored if fact.score > 0]
-        if not signal_facts:
+        if not signal_facts or not has_signal:
             return RecallResult()
         ranked = sorted(signal_facts, key=lambda fact: (-fact.score, -int(fact.row["id"])))[:MAX_RECALLED_FACTS]
         with_history = [fact for fact in self._add_earlier_versions(ranked) if self._is_visible(fact.row, audience)]
@@ -68,23 +85,46 @@ class Recaller:
     def _is_visible(self, fact: sqlite3.Row, audience: frozenset[str] | None) -> bool:
         return audience is None or not is_hidden_from(fact, audience)
 
-    def _score_live_facts(self, plan: QueryPlan, audience: frozenset[str] | None) -> list[RecalledFact]:
+    def _score_live_facts(self, plan: QueryPlan, audience: frozenset[str] | None) -> tuple[list[RecalledFact], bool]:
         live_facts = [fact for fact in self.store.live_facts() if self._is_visible(fact, audience)]
         newest_id = max((int(fact["id"]) for fact in live_facts), default=1)
+        fact_texts = {int(fact["id"]): self._searchable_text(fact) for fact in live_facts}
+        signals = self._retrieval_signals(plan, fact_texts)
         scored: list[RecalledFact] = []
+        has_rule_signal = False
         for fact in live_facts:
-            signal = self._signal_score(fact, plan)
-            if signal <= 0:
+            fact_id = int(fact["id"])
+            rule_score = self._signal_score(fact, plan, fact_texts[fact_id])
+            has_rule_signal = has_rule_signal or rule_score > 0
+            if rule_score <= 0 and fact_id not in signals.semantic_admits:
                 continue
+            hybrid_score = rule_score + BM25_WEIGHT * signals.bm25.get(fact_id, 0.0) + SEMANTIC_WEIGHT * signals.semantic.get(fact_id, 0.0)
             tier_bonus = TIER_WEIGHT.get(fact["tier"], 0.0)
-            recency_bonus = RECENCY_WEIGHT * int(fact["id"]) / newest_id
-            scored.append(RecalledFact(row=fact, score=signal + tier_bonus + recency_bonus))
-        return scored
+            recency_bonus = RECENCY_WEIGHT * fact_id / newest_id
+            scored.append(RecalledFact(row=fact, score=hybrid_score + tier_bonus + recency_bonus))
+        return scored, has_rule_signal or bool(signals.semantic_signals)
 
-    def _signal_score(self, fact: sqlite3.Row, plan: QueryPlan) -> float:
-        kind, key = decode_attr_key(fact["attr_key"])
-        names = self._entity_names(fact)
-        fact_tokens = {stem(token) for token in content_tokens(f"{fact['object_text']} {fact['quote']} {key.replace('_', ' ')} {names}")}
+    def _searchable_text(self, fact: sqlite3.Row) -> str:
+        _, key = decode_attr_key(fact["attr_key"])
+        return f"{fact['object_text']} {fact['quote']} {key.replace('_', ' ')} {self._entity_names(fact)}"
+
+    def _retrieval_signals(self, plan: QueryPlan, fact_texts: dict[int, str]) -> RetrievalSignals:
+        documents = {fact_id: sorted({stem(token) for token in content_tokens(text)}) for fact_id, text in fact_texts.items()}
+        bm25 = _normalised(bm25_scores(plan.tokens, documents))
+        cosine = self.vector_index.similarities(fact_texts, plan.question)
+        if not cosine:
+            return RetrievalSignals(bm25=bm25)
+        best = max(cosine.values())
+        floor = max(SEMANTIC_ADMIT_FLOOR, best - SEMANTIC_WINDOW)
+        nearest = sorted(cosine, key=lambda fact_id: -cosine[fact_id])[:SEMANTIC_TOP_K]
+        admits = frozenset(fact_id for fact_id in nearest if cosine[fact_id] >= floor)
+        semantic = {fact_id: (cosine[fact_id] - floor) / (best - floor or 1.0) for fact_id in admits}
+        strong = frozenset(fact_id for fact_id in admits if cosine[fact_id] >= SEMANTIC_SIGNAL_FLOOR)
+        return RetrievalSignals(bm25=bm25, semantic=semantic, semantic_admits=admits, semantic_signals=strong)
+
+    def _signal_score(self, fact: sqlite3.Row, plan: QueryPlan, searchable_text: str) -> float:
+        kind, _ = decode_attr_key(fact["attr_key"])
+        fact_tokens = {stem(token) for token in content_tokens(searchable_text)}
         score = TOKEN_MATCH_WEIGHT * len(plan.tokens & fact_tokens)
         touched_entities = {fact["subject_entity_id"], fact["object_entity_id"]}
         if touched_entities & set(plan.entity_ids):
@@ -171,3 +211,8 @@ class Recaller:
         text = row["quote"] if row["predicate"] == Predicate.ATTRIBUTE.value else f'{row["object_text"]} (quote: {row["quote"]})'
         earlier = " [EARLIER VERSION, since replaced]" if fact.is_earlier else ""
         return expand_short_names(self.store, f"#{row['id']} {date} {who} | {label}: {text}{earlier}")
+
+
+def _normalised(scores: dict[int, float]) -> dict[int, float]:
+    top = max(scores.values(), default=0.0)
+    return {fact_id: score / top for fact_id, score in scores.items()} if top > 0 else {}

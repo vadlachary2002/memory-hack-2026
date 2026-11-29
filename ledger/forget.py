@@ -214,6 +214,7 @@ class ForgetEngine:
         }
         target = {"fact_ids": sorted(fact_ids), "entity_ids": sorted(entity_ids), "session_id": session_id}
         self.store.log_deletion(target, request_turn_id, report)
+        self.store.delete_vectors_of_dead_facts()
         self.store.vacuum()
         return report
 
