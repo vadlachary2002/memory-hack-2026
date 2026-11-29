@@ -10,7 +10,7 @@ from .constants import PREDICATE_TOPIC_WORDS, REDACTED_MARKER, USER_ENTITY_ID, L
 from .forget_match import kind_matches, literal_values
 from .llm import CallBudget, LlmClient, parse_json_object
 from .prompts import build_forget_match_messages
-from .scrub import register_forgotten
+from .scrub import register_forgotten, topic_digests
 from .secret_shapes import secret_tokens
 from .store import LedgerStore
 from .text_utils import CALENDAR_WORDS, STOP_WORDS, contains_term, content_tokens, is_identifying_word, redact_span, redact_term, split_sentences, stem
@@ -42,6 +42,7 @@ FILLER_TOKENS = frozenset(
     "details detail previous before ago message messages personal private sensitive confidential data own "
     "meri mera mere apni apna apne ko ki ka ke hai hain yeh ye woh wo jo bhi sab kuch aaj abhi tak baat bataya bataye bata mujhe all whatever".split()
 )
+FORGET_VERBS = frozenset("forget forgot delete erase wipe remove drop scratch pretend never clear".split())
 PROPER_NOUN = re.compile(r"\b[A-Z][a-zA-Z]{2,}\b")
 MIN_DISTINCTIVE_CHARS = 3
 FORMER_MARKER_STEMS = frozenset(stem(word) for word in ("ex", "former", "previous", "old", "past", "earlier"))
@@ -212,7 +213,10 @@ class ForgetEngine:
             "facts_redacted": redacted_fact_count,
             "terms_scrubbed": len(all_terms),
         }
-        target = {"fact_ids": sorted(fact_ids), "entity_ids": sorted(entity_ids), "session_id": session_id}
+        target = {
+            "fact_ids": sorted(fact_ids), "entity_ids": sorted(entity_ids), "session_id": session_id,
+            "topic_digests": topic_digests(self.store, self._request_topic(request_text)),
+        }
         self.store.log_deletion(target, request_turn_id, report)
         self.store.delete_vectors_of_dead_facts()
         self.store.vacuum()
@@ -221,6 +225,9 @@ class ForgetEngine:
     def _names_in(self, phrase: str) -> set[str]:
         ignored = STOP_WORDS | CALENDAR_WORDS | FILLER_TOKENS
         return {match.group(0) for match in PROPER_NOUN.finditer(phrase) if match.group(0).lower() not in ignored}
+
+    def _request_topic(self, request_text: str) -> set[str]:
+        return {stem(token) for token in content_tokens(request_text) if token not in FILLER_TOKENS and token not in FORGET_VERBS}
 
     def _distinctive_terms(self, sentences: list[str], request_text: str, request_turn_id: int, value_words: set[str]) -> set[str]:
         request_stems = {stem(token) for token in content_tokens(request_text)}

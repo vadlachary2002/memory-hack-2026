@@ -70,7 +70,7 @@ ANSWER_SYSTEM_PROMPT = (
     "- If several facts give parts of one count or amount (3 coffees, then 2 more), add them up and give the total.\n"
     "- The user may write in English, Hindi or Hinglish. Understand all three and answer in the language of the question (English if unsure).\n"
     "- Answer in one to three short sentences. Lead with the specific value the question asks for (the time, place, name or number) and leave out unrelated facts.\n"
-    "- Last line: USED: followed by the ids of the facts you relied on, like USED: #12, #15 (write USED: none if you reply I don't know)."
+    "- Last line: USED: followed by the ids of every fact you relied on, including the facts that tell you which event, trip or person the question means, like USED: #12, #15 (write USED: none if you reply I don't know)."
 )
 
 

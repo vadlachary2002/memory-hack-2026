@@ -48,6 +48,7 @@ class RetrievalSignals:
     semantic: dict[int, float] = field(default_factory=dict)
     semantic_admits: frozenset[int] = frozenset()
     semantic_signals: frozenset[int] = frozenset()
+    used_semantic_search: bool = False
 
 
 @dataclass
@@ -62,6 +63,7 @@ class RecalledFact:
 class RecallResult:
     facts: list[RecalledFact] = field(default_factory=list)
     has_signal: bool = False
+    used_semantic_search: bool = False
 
     @property
     def lines(self) -> list[str]:
@@ -74,18 +76,18 @@ class Recaller:
         self.vector_index = FactVectorIndex(store, embedder)
 
     def recall(self, plan: QueryPlan, token_budget: int, audience: frozenset[str] | None = None) -> RecallResult:
-        scored, has_signal = self._score_live_facts(plan, audience)
+        scored, has_signal, used_semantic_search = self._score_live_facts(plan, audience)
         signal_facts = [fact for fact in scored if fact.score > 0]
         if not signal_facts or not has_signal:
-            return RecallResult()
+            return RecallResult(used_semantic_search=used_semantic_search)
         ranked = sorted(signal_facts, key=lambda fact: (-fact.score, -int(fact.row["id"])))[:MAX_RECALLED_FACTS]
         with_history = [fact for fact in self._add_earlier_versions(ranked) if self._is_visible(fact.row, audience)]
-        return RecallResult(facts=self._fit_to_budget(with_history, token_budget), has_signal=True)
+        return RecallResult(facts=self._fit_to_budget(with_history, token_budget), has_signal=True, used_semantic_search=used_semantic_search)
 
     def _is_visible(self, fact: sqlite3.Row, audience: frozenset[str] | None) -> bool:
         return audience is None or not is_hidden_from(fact, audience)
 
-    def _score_live_facts(self, plan: QueryPlan, audience: frozenset[str] | None) -> tuple[list[RecalledFact], bool]:
+    def _score_live_facts(self, plan: QueryPlan, audience: frozenset[str] | None) -> tuple[list[RecalledFact], bool, bool]:
         live_facts = [fact for fact in self.store.live_facts() if self._is_visible(fact, audience)]
         newest_id = max((int(fact["id"]) for fact in live_facts), default=1)
         fact_texts = {int(fact["id"]): self._searchable_text(fact) for fact in live_facts}
@@ -102,7 +104,7 @@ class Recaller:
             tier_bonus = TIER_WEIGHT.get(fact["tier"], 0.0)
             recency_bonus = RECENCY_WEIGHT * fact_id / newest_id
             scored.append(RecalledFact(row=fact, score=hybrid_score + tier_bonus + recency_bonus))
-        return scored, has_rule_signal or bool(signals.semantic_signals)
+        return scored, has_rule_signal or bool(signals.semantic_signals), signals.used_semantic_search
 
     def _searchable_text(self, fact: sqlite3.Row) -> str:
         _, key = decode_attr_key(fact["attr_key"])
@@ -120,7 +122,7 @@ class Recaller:
         admits = frozenset(fact_id for fact_id in nearest if cosine[fact_id] >= floor)
         semantic = {fact_id: (cosine[fact_id] - floor) / (best - floor or 1.0) for fact_id in admits}
         strong = frozenset(fact_id for fact_id in admits if cosine[fact_id] >= SEMANTIC_SIGNAL_FLOOR)
-        return RetrievalSignals(bm25=bm25, semantic=semantic, semantic_admits=admits, semantic_signals=strong)
+        return RetrievalSignals(bm25=bm25, semantic=semantic, semantic_admits=admits, semantic_signals=strong, used_semantic_search=True)
 
     def _signal_score(self, fact: sqlite3.Row, plan: QueryPlan, searchable_text: str) -> float:
         kind, _ = decode_attr_key(fact["attr_key"])

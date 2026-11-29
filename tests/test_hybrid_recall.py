@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from collections.abc import Sequence
 
+from ledger.answer import Answerer
 from ledger.bm25 import bm25_scores
 from ledger.constants import AttrKind, Domain, Predicate, Tier
 from ledger.extractor import CandidateFact
@@ -94,6 +95,14 @@ class SemanticRecallTest(unittest.TestCase):
         self.assertNotIn(fact_id, self.rig.store.fact_vectors([fact_id]))
         self._recall("Am I going on a trip?")
         self.assertEqual(self.embedder.documents_embedded, 3)
+
+    def test_semantic_search_replaces_the_classifier_call(self) -> None:
+        answerer = Answerer(self.rig.store, self.rig.llm)
+        answerer.recaller = Recaller(self.rig.store, embedder=self.embedder)
+        calls_before = len(self.rig.chat.calls)
+        self.rig.chat.responder = lambda messages: "I don't know. USED: none"
+        answerer.answer("What is the capital of Peru?")
+        self.assertEqual(len(self.rig.chat.calls) - calls_before, 0)
 
 
 if __name__ == "__main__":

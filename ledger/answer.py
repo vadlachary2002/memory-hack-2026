@@ -14,7 +14,7 @@ from .llm import CallBudget, LlmClient
 from .prompts import build_answer_messages, build_classify_messages
 from .names import expand_short_names
 from .query import QueryPlan, parse_question
-from .scrub import scrub_text
+from .scrub import scrub_text, topic_digests
 from .recall import RecalledFact, Recaller, RecallResult
 from .store import LedgerStore
 from .persist import topic_tokens
@@ -52,7 +52,7 @@ class Answerer:
         trace: list[dict[str, object]] = []
         plan = parse_question(question, self.store)
         recalled = self._recall(plan, budget)
-        if not recalled.has_signal:
+        if not recalled.has_signal and not recalled.used_semantic_search:
             self._enrich_plan_with_classifier(plan, budget, session_id, trace)
             recalled = self._recall(plan, budget)
         trace.append({"step": "recall", "intent": plan.intent.value, "facts": [fact.row["id"] for fact in recalled.facts]})
@@ -158,12 +158,23 @@ class Answerer:
                 evidence.append({"message_id": message_id, "text": text})
         return evidence
 
+    def _forgotten_sources(self, question: str) -> list[str]:
+        by_topic = self.store.forgotten_source_message_ids(set(topic_digests(self.store, _question_stems(question))))
+        if by_topic:
+            return by_topic
+        return self.store.forgotten_source_message_ids() if scrub_text(self.store, question) != question else []
+
     def _abstain(self, trace: list[dict[str, object]], reason: str, question: str = "", text: str = "") -> dict[str, object]:
         trace.append({"step": "abstain", "reason": reason})
-        if question and scrub_text(self.store, question) != question:
-            evidence = [{"message_id": message_id, "text": REDACTED_MARKER} for message_id in self.store.forgotten_source_message_ids()]
+        forgotten_sources = self._forgotten_sources(question) if question else []
+        if forgotten_sources:
+            evidence = [{"message_id": message_id, "text": REDACTED_MARKER} for message_id in forgotten_sources]
             return {"answer": FORGOTTEN_ANSWER, "evidence": evidence, "trace": trace}
         return {"answer": text or UNKNOWN_ANSWER, "evidence": [], "trace": trace}
+
+
+def _question_stems(question: str) -> set[str]:
+    return {stem(token) for token in content_tokens(question)}
 
 
 def _identifying_words(text: str) -> set[str]:

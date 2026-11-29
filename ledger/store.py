@@ -12,6 +12,7 @@ from .names import is_full_name, name_forms
 from .schema import DDL, add_missing_fact_columns, connect, recreate_tables
 
 SCRUB_SALT_BYTES = 16
+MIN_TOPIC_OVERLAP = 2
 LIVE_FACT_FILTER = "f.valid_to IS NULL AND f.erased_at IS NULL"
 
 
@@ -337,10 +338,13 @@ class LedgerStore:
             )
             return int(cursor.lastrowid)
 
-    def forgotten_source_message_ids(self) -> list[str]:
+    def forgotten_source_message_ids(self, topic_digests: set[str] | None = None) -> list[str]:
         message_ids: list[str] = []
         for deletion in self.connection.execute("SELECT target_json, request_turn_id FROM deletions ORDER BY id"):
-            fact_ids = [int(fact_id) for fact_id in json.loads(deletion["target_json"]).get("fact_ids", [])]
+            target = json.loads(deletion["target_json"])
+            if topic_digests is not None and not _covers_topic(set(target.get("topic_digests", [])), topic_digests):
+                continue
+            fact_ids = [int(fact_id) for fact_id in target.get("fact_ids", [])]
             sessions = [int(row["session_idx"]) for fact_id in fact_ids for row in self.connection.execute("SELECT session_idx FROM facts WHERE id = ?", (fact_id,))]
             request_turn = self.get_turn(int(deletion["request_turn_id"]))
             if request_turn is not None:
@@ -365,6 +369,10 @@ class LedgerStore:
                    cost_usd, session_idx, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (purpose.value, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, session_id, utc_now()),
             )
+
+
+def _covers_topic(topic: set[str], question: set[str]) -> bool:
+    return bool(topic) and len(topic & question) >= min(MIN_TOPIC_OVERLAP, len(topic))
 
 
 def _contains_word(haystack: str, needle: str) -> bool:

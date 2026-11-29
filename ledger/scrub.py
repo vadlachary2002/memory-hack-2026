@@ -84,5 +84,10 @@ def _words(text: str) -> list[str]:
     return [word.lower() for word in WORD.findall(text)]
 
 
+def topic_digests(store: LedgerStore, stems: set[str]) -> list[str]:
+    salt = store.scrub_salt()
+    return sorted(_digest(salt, [f"topic:{word}"]) for word in stems)
+
+
 def _digest(salt: str, words: list[str]) -> str:
     return hashlib.sha256(f"{salt}|{' '.join(words)}".encode()).hexdigest()
