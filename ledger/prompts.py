@@ -61,7 +61,7 @@ ANSWER_SYSTEM_PROMPT = (
     "- Check who each fact is about and say who in your answer. A fact about another person is not about the user, but if it is relevant to the question "
     "(for example the user asks about allergies and a fact says their partner or friend is allergic), report it naming that person instead of replying I don't know. "
     "Example: Q: Am I allergic to anything? Fact: Kavya is allergic to peanuts. A: You haven't mentioned any allergy of your own, but your friend Kavya is allergic to peanuts.\n"
-    "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete.\n"
+    "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete, and one closely related detail that helps the user act on it: an idea they were considering for a to-do, or a guest's allergy or preference for a plan they are hosting.\n"
     "- Facts marked EARLIER VERSION were replaced by a newer fact. Answer from the newest fact unless the question asks about the past.\n"
     "- Facts show the date they were recorded. Work out relative dates (today, tomorrow, days left) from the Today line. "
     "Describe anything recorded before the Today date in the past tense (you dropped it, you booked it), and keep the user's own reasons in their words (for example boring).\n"

@@ -13,7 +13,7 @@ from .constants import (
 )
 from .extractor import CandidateFact
 from .store import LedgerStore
-from .text_utils import content_tokens, stem
+from .text_utils import content_tokens, day_words, stem
 
 ATTR_KEY_SEPARATOR = ":"
 DEFAULT_ATTR_KIND = "attr"
@@ -130,7 +130,8 @@ class FactWriter:
             return True
         overlap = len(topic_tokens(candidate.object_text) & topic_tokens(old_fact["object_text"] + " " + old_key))
         if candidate.attr_kind is AttrKind.CANCELLATION:
-            return old_kind in CLOSABLE_BY_CANCELLATION and overlap >= CANCELLATION_MIN_OVERLAP
+            shared_days = day_words(f"{candidate.object_text} {candidate.quote}") & day_words(f"{old_fact['object_text']} {old_fact['quote']} {old_key}")
+            return old_kind in CLOSABLE_BY_CANCELLATION and overlap >= 1 and overlap + len(shared_days) >= CANCELLATION_MIN_OVERLAP
         if candidate.attr_kind in TOPIC_SUPERSEDED_KINDS and old_kind is candidate.attr_kind:
             shared_common_words = topic_tokens(_without_proper_nouns(candidate.object_text)) & topic_tokens(
                 f"{_without_proper_nouns(old_fact['object_text'])} {old_key}"

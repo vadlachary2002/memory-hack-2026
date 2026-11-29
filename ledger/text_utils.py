@@ -100,6 +100,16 @@ def is_identifying_word(token: str, sentence: str) -> bool:
 
 
 
+WEEKDAY_NAMES = frozenset("monday tuesday wednesday thursday friday saturday sunday".split())
+ORDINAL_DATE = re.compile(r"^\d{1,2}(?:st|nd|rd|th)$")
+
+
+def day_words(text: str) -> set[str]:
+    """Weekday names and ordinal dates ("7th") that pin a plan to a day."""
+    words = {word.strip("._-'") for word in WORD.findall(text.lower())}
+    return {word for word in words if word in WEEKDAY_NAMES or ORDINAL_DATE.match(word)}
+
+
 def is_small_talk(text: str) -> bool:
     """True for greetings and check-ins that carry no fact worth a model call."""
     if not text.strip() or any(character.isdigit() for character in text):
