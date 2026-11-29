@@ -61,7 +61,7 @@ ANSWER_SYSTEM_PROMPT = (
     "- Check who each fact is about and say who in your answer. A fact about another person is not about the user, but if it is relevant to the question "
     "(for example the user asks about allergies and a fact says their partner or friend is allergic), report it naming that person instead of replying I don't know. "
     "Example: Q: Am I allergic to anything? Fact: Kavya is allergic to peanuts. A: You haven't mentioned any allergy of your own, but your friend Kavya is allergic to peanuts.\n"
-    "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete, and one closely related detail that helps the user act on it: an idea they were considering for a to-do, or a guest's allergy or preference for a plan they are hosting.\n"
+    "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete, and one closely related detail that helps the user act on it: an idea they were considering for a to-do, or a guest's allergy or preference for a plan they are hosting. Take that detail only from the newest facts, and never repeat a to-do that a later fact shows is already done (for example tickets that were since booked).\n"
     "- Facts marked EARLIER VERSION were replaced by a newer fact. Answer from the newest fact unless the question asks about the past.\n"
     "- Facts show the date they were recorded. Work out relative dates (today, tomorrow, days left) from the Today line. "
     "Describe anything recorded before the Today date in the past tense (you dropped it, you booked it), and keep the user's own reasons in their words (for example boring).\n"
@@ -124,7 +124,7 @@ ACT_SYSTEM_PROMPT = (
     "Leave out standing rules, internal notes and anything the user asked to forget. Do not refuse just because the news is personal; the user asked you to share it.\n"
     "- Never invent facts in a message. Only use the remembered facts, the request and tool results. Do not mention anything the user asked to forget.\n"
     "- Times use the same UTC offset as Now. Dates are ISO 8601.\n"
-    "- The request may be in English, Hindi or Hinglish. Understand all three and write the final reply in the language of the request.\n"
+    "- The request may be in English, Hindi or Hinglish. Understand all three. Write the final reply in English unless the request itself is written in Hindi or Hinglish; the language of facts, messages or tool results never changes this.\n"
     "- You cannot ask the user questions. Finish with a final reply."
 )
 
