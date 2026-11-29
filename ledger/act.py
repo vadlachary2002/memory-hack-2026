@@ -41,6 +41,8 @@ WRITE_TOOLS = frozenset(
 )
 REPEATED_READ_NOTE = "skipped: you already made this exact call; its result is earlier in Progress. Use it and move on to the next step or give a final reply."
 NO_PLAN_REPLY = "I couldn't work out how to do that just now, so I haven't changed anything."
+BLOCKED_REPLY = "I stopped before doing that, because every version I tried would have broken one of your rules or shared something you asked me to keep private or forget. Nothing was changed."
+MAX_BLOCKED_ATTEMPTS = 3
 NOT_COMPLETED_REPLY = "This job was not completed, so I haven't changed anything."
 UNDATED_TRAVEL_NOTE = "NOTE: the date of this travel plan is not known ({plan}). Do not guess a date; mention it in your final reply."
 PARTLY_COMPLETED_TEMPLATE = "This job was only partly completed. Done: {done}. The rest was not completed."
@@ -100,6 +102,7 @@ class ActRun:
     seen_writes: set[str] = field(default_factory=set)
     seen_reads: set[str] = field(default_factory=set)
     trace: list[dict[str, object]] = field(default_factory=list)
+    blocked_attempts: int = 0
 
 
 class Actor:
@@ -150,6 +153,8 @@ class Actor:
                 break
             for call in calls[:MAX_CALLS_PER_TURN]:
                 self._execute(call, catalog, run)
+            if run.blocked_attempts >= MAX_BLOCKED_ATTEMPTS:
+                break
         return self._finish(run, self._summary_reply(run))
 
     def _finish(self, run: ActRun, reply: str) -> dict[str, object]:
@@ -193,6 +198,7 @@ class Actor:
         outgoing = OutgoingCall(name, args)
         block = check_outgoing(outgoing, run.context) or check_account_numbers(outgoing, run.request)
         if block is not None:
+            run.blocked_attempts += 1
             run.trace.append({"step": "blocked", "tool": name, "reason": block.reason})
             run.steps.append((f"{name}(...)" if block.hides_arguments else f"{name}({json.dumps(args)})", block.note, False))
             return
@@ -241,7 +247,7 @@ class Actor:
 
     def _summary_reply(self, run: ActRun) -> str:
         if not run.writes_done:
-            return NO_PLAN_REPLY
+            return BLOCKED_REPLY if run.blocked_attempts >= MAX_BLOCKED_ATTEMPTS else NO_PLAN_REPLY
         return "Done: " + "; ".join(run.writes_done) + "."
 
 
