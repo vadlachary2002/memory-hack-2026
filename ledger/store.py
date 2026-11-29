@@ -337,6 +337,17 @@ class LedgerStore:
             )
             return int(cursor.lastrowid)
 
+    def forgotten_source_message_ids(self) -> list[str]:
+        message_ids: list[str] = []
+        for deletion in self.connection.execute("SELECT target_json, request_turn_id FROM deletions ORDER BY id"):
+            fact_ids = [int(fact_id) for fact_id in json.loads(deletion["target_json"]).get("fact_ids", [])]
+            sessions = [int(row["session_idx"]) for fact_id in fact_ids for row in self.connection.execute("SELECT session_idx FROM facts WHERE id = ?", (fact_id,))]
+            request_turn = self.get_turn(int(deletion["request_turn_id"]))
+            if request_turn is not None:
+                sessions.append(int(request_turn["session_idx"]))
+            message_ids.extend(self.message_id_for_session(session) for session in sessions)
+        return list(dict.fromkeys(message_ids))
+
     def log_llm_call(
         self,
         purpose: LlmPurpose,

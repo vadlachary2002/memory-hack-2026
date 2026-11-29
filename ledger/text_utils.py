@@ -18,6 +18,13 @@ STOP_WORDS = frozenset(
     really very also still now then than too as up out off again some any all more most other such own same only s t don
     didn doesn isn wasn won get got getting go going gone one two three""".split()
 )
+SMALL_TALK_WORDS = frozenset(
+    """hi hello hey hiya morning evening afternoon night gm gn ok okay okk alright thanks thank thx ty nah nope yeah yep yup
+    sure fine good great cool nice awesome lol haha hahaha hmm umm ugh oh ah wow bye later cya back desk laptop computer
+    opening open opened sat sit sitting down again around online offline here check checking quick quickly carry carrying
+    picking things stuff list clearing clear late early still started starting start logging logged check-in i'm it's
+    i'll i've that's let's gonna""".split()
+)
 CALENDAR_WORDS = frozenset(
     """monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun january february
     march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec
@@ -90,3 +97,11 @@ def is_identifying_word(token: str, sentence: str) -> bool:
         if match.group(0)[0].isupper() and not is_sentence_start:
             return True
     return False
+
+
+
+def is_small_talk(text: str) -> bool:
+    """True for greetings and check-ins that carry no fact worth a model call."""
+    if not text.strip() or any(character.isdigit() for character in text):
+        return False
+    return content_tokens(text) <= SMALL_TALK_WORDS

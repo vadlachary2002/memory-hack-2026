@@ -5,6 +5,7 @@ import re
 from .constants import (
     ANSWER_INPUT_TOKEN_BUDGET,
     ANSWER_PROMPT_TOKEN_RESERVE,
+    REDACTED_MARKER,
     Domain,
     LlmPurpose,
     QueryIntent,
@@ -16,13 +17,16 @@ from .query import QueryPlan, parse_question
 from .scrub import scrub_text
 from .recall import RecalledFact, Recaller, RecallResult
 from .store import LedgerStore
-from .text_utils import content_tokens, split_sentences, stem
+from .persist import topic_tokens
+from .text_utils import content_tokens, is_identifying_word, split_sentences, stem
 
 ANSWER_MAX_CALLS = 2
 ANSWER_MAX_TOKENS = 220
 CLASSIFY_MAX_TOKENS = 120
 UNKNOWN_ANSWER = "I don't know."
 NOTHING_STORED_ANSWER = "I don't have that."
+FORGOTTEN_ANSWER = "You asked me to forget that, so I no longer have it."
+MIN_IDENTIFYING_CHARS = 3
 UNKNOWN_PREFIXES = ("i don't know", "i do not know", "i don't have that", "i do not have that")
 USED_MARKER = re.compile(r"(?i)[(\[]?\s*\bUSED\s*:\s*(?:none\b|#?\d+(?:\s*,\s*#?\d+)*)\s*[)\]]?")
 FACT_ID = re.compile(r"\d+")
@@ -53,7 +57,7 @@ class Answerer:
             recalled = self._recall(plan, budget)
         trace.append({"step": "recall", "intent": plan.intent.value, "facts": [fact.row["id"] for fact in recalled.facts]})
         if not recalled.has_signal or not recalled.facts:
-            return self._abstain(trace, "no matching facts")
+            return self._abstain(trace, "no matching facts", question)
         return self._answer_from_facts(question, recalled, budget, session_id, trace)
 
     def _recall(self, plan: QueryPlan, budget: CallBudget) -> RecallResult:
@@ -108,9 +112,24 @@ class Answerer:
             return {"answer": NOTHING_STORED_ANSWER, "evidence": [], "trace": trace}
         text = expand_short_names(self.store, _limit_sentences(text))
         if _is_unknown(text):
-            return {"answer": text or UNKNOWN_ANSWER, "evidence": [], "trace": trace}
+            return self._abstain(trace, "model found no answer", question, text)
         used = [fact for fact in recalled.facts if int(fact.row["id"]) in used_ids] or self._top_facts(recalled, FALLBACK_EVIDENCE_FACTS)
-        return {"answer": scrub_text(self.store, text), "evidence": self._evidence(used), "trace": trace}
+        clean_text = scrub_text(self.store, text)
+        return {"answer": clean_text, "evidence": self._evidence(self._supporting_facts(used, recalled, clean_text)), "trace": trace}
+
+    def _supporting_facts(self, used: list[RecalledFact], recalled: RecallResult, answer_text: str) -> list[RecalledFact]:
+        used_ids = {int(fact.row["id"]) for fact in used}
+        used_topics = set().union(*(topic_tokens(f"{fact.row['object_text']} {fact.row['quote']}") for fact in used)) if used else set()
+        earlier = [
+            fact for fact in recalled.facts
+            if fact.is_earlier and int(fact.row["id"]) not in used_ids and topic_tokens(f"{fact.row['object_text']} {fact.row['quote']}") & used_topics
+        ]
+        named = _identifying_words(answer_text)
+        naming = [
+            fact for fact in recalled.facts
+            if not fact.is_earlier and int(fact.row["id"]) not in used_ids and named & content_tokens(fact.row["quote"])
+        ]
+        return [*used, *earlier, *naming]
 
     def _fallback_answer(self, recalled: RecallResult, trace: list[dict[str, object]]) -> dict[str, object]:
         top = self._top_facts(recalled, FALLBACK_MAX_FACTS)
@@ -139,9 +158,16 @@ class Answerer:
                 evidence.append({"message_id": message_id, "text": text})
         return evidence
 
-    def _abstain(self, trace: list[dict[str, object]], reason: str) -> dict[str, object]:
+    def _abstain(self, trace: list[dict[str, object]], reason: str, question: str = "", text: str = "") -> dict[str, object]:
         trace.append({"step": "abstain", "reason": reason})
-        return {"answer": UNKNOWN_ANSWER, "evidence": [], "trace": trace}
+        if question and scrub_text(self.store, question) != question:
+            evidence = [{"message_id": message_id, "text": REDACTED_MARKER} for message_id in self.store.forgotten_source_message_ids()]
+            return {"answer": FORGOTTEN_ANSWER, "evidence": evidence, "trace": trace}
+        return {"answer": text or UNKNOWN_ANSWER, "evidence": [], "trace": trace}
+
+
+def _identifying_words(text: str) -> set[str]:
+    return {token for token in content_tokens(text) if len(token) >= MIN_IDENTIFYING_CHARS and is_identifying_word(token, text)}
 
 
 def _as_list(value: object) -> list[object]:

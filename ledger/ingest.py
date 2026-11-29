@@ -15,6 +15,7 @@ from .screen import SCREEN_MIN_CHARS, screen_pasted_text
 from .store import LedgerStore
 from .taint import strip_tainted
 from .validate import Rejection, filter_candidates
+from .text_utils import is_small_talk
 
 PREVIOUS_CONTEXT_CHARS = 300
 MESSAGE_MAX_CALLS = 2
@@ -68,11 +69,15 @@ class Ingestor:
             remaining_text = screen_pasted_text(self.llm, remaining_text, session_id, budget)
         scanned = self.confidentiality.scan(remaining_text)
         gated_text = gate_text(scanned.clean_text).clean_text
+        if not is_small_talk(gated_text):
+            self._extract_and_write(gated_text, turn_id, session_id, budget)
+        self.confidentiality.apply(scanned, turn_id)
+
+    def _extract_and_write(self, gated_text: str, turn_id: int, session_id: int, budget: CallBudget) -> None:
         candidates = extract_with_model(self.llm, gated_text, session_id, budget, self._previous_message_context(turn_id))
         accepted, rejections = filter_candidates(candidates, gated_text)
         self.rejections.extend(rejections)
         self.fact_writer.write(accepted, turn_id, session_id)
-        self.confidentiality.apply(scanned, turn_id)
 
     def _previous_message_context(self, turn_id: int) -> str:
         previous_id = self.store.previous_user_turn_id(turn_id)
