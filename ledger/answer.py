@@ -52,7 +52,7 @@ class Answerer:
         trace: list[dict[str, object]] = []
         plan = parse_question(question, self.store)
         recalled = self._recall(plan, budget)
-        if not recalled.has_signal and not recalled.used_semantic_search:
+        if not recalled.has_signal and not recalled.used_semantic_search and self.store.live_facts():
             self._enrich_plan_with_classifier(plan, budget, session_id, trace)
             recalled = self._recall(plan, budget)
         trace.append({"step": "recall", "intent": plan.intent.value, "facts": [fact.row["id"] for fact in recalled.facts]})

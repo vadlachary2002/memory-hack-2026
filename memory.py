@@ -23,8 +23,9 @@ API_KEY = os.environ.get("GEMINI_API_KEY", "")
 MODEL = os.environ.get("GEMINI_MODEL", "")
 
 REASONING_EFFORT = os.environ.get("REASONING_EFFORT", "none")
+FALLBACK_MODELS = [model.strip() for model in os.environ.get("GEMINI_FALLBACK_MODELS", "").split(",") if model.strip()]
 
-llm = ChatTransport(BASE_URL, API_KEY, MODEL, REASONING_EFFORT)
+llm = ChatTransport(BASE_URL, API_KEY, MODEL, REASONING_EFFORT, FALLBACK_MODELS)
 
 
 LEDGER_DB_PATH = os.environ.get("LEDGER_DB_PATH", "/tmp/ledger.sqlite3")

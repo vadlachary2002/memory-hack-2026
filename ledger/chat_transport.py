@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
+import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-REQUEST_TIMEOUT_SECONDS = 60
+REQUEST_TIMEOUT_SECONDS = 25
 MAX_PARAMETER_ADAPTATIONS = 6
 REASONING_EFFORT_FALLBACKS = ("none", "minimal", "low")
 DEFAULT_REASONING_EFFORT = "none"
+OVERLOAD_STATUSES = frozenset({429, 500, 503})
+OVERLOAD_BACKOFF_SECONDS = 1.0
+INVALID_ARGUMENT_MARKERS = ("invalid argument", "invalid_argument")
 
 
 @dataclass
@@ -20,40 +26,68 @@ class _Adaptations:
     drops_reasoning: bool = False
 
 
+class ModelsUnavailable(RuntimeError):
+    """Every configured model was overloaded, rate-limited or timed out."""
+
+
 @dataclass
 class ChatTransport:
-    """Gemini chat completions over its OpenAI-compatible endpoint, adapting to what a model accepts."""
+    """Gemini chat completions over its OpenAI-compatible endpoint, adapting to what each model accepts."""
 
     base_url: str
     api_key: str
     model: str
     reasoning_effort: str = DEFAULT_REASONING_EFFORT
-    _adaptations: _Adaptations = field(default_factory=_Adaptations)
+    fallback_models: Sequence[str] = ()
+    _adaptations: dict[str, _Adaptations] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __call__(self, messages: list[dict[str, str]], max_tokens: int = 500, temperature: float = 0.0) -> str:
+        last_error: Exception | None = None
+        for model in self._models():
+            for attempt in range(2):
+                if attempt:
+                    time.sleep(OVERLOAD_BACKOFF_SECONDS)
+                try:
+                    return self._call_model(model, messages, max_tokens, temperature)
+                except urllib.error.HTTPError as error:
+                    if error.code not in OVERLOAD_STATUSES:
+                        raise
+                    last_error = error
+                except (TimeoutError, socket.timeout, urllib.error.URLError) as error:
+                    last_error = error
+                    break
+        raise ModelsUnavailable(f"no model answered: {last_error}")
+
+    def _models(self) -> list[str]:
+        return list(dict.fromkeys([self.model, *[model for model in self.fallback_models if model]]))
+
+    def _call_model(self, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> str:
         for _ in range(MAX_PARAMETER_ADAPTATIONS + 1):
-            payload = self._payload(messages, max_tokens, temperature)
+            payload = self._payload(model, messages, max_tokens, temperature)
             try:
                 return self._post(payload)
             except urllib.error.HTTPError as error:
-                if error.code != 400 or not self._adapt_to(_error_text(error)):
+                if error.code != 400 or not self._adapt_to(model, _error_text(error), payload):
                     raise
-        raise RuntimeError("model kept rejecting request parameters")
+        raise ValueError(f"{model} kept rejecting request parameters")
 
-    def _payload(self, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> dict[str, object]:
-        adaptations = self._adaptations
-        payload: dict[str, object] = {"model": self.model, "messages": messages}
+    def _payload(self, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> dict[str, object]:
+        adaptations = self._adaptations_for(model)
+        payload: dict[str, object] = {"model": model, "messages": messages}
         payload["max_completion_tokens" if adaptations.uses_completion_token_limit else "max_tokens"] = max_tokens
         if not adaptations.drops_temperature:
             payload["temperature"] = temperature
-        effort = self._current_effort()
+        effort = self._current_effort(adaptations)
         if effort is not None:
             payload["reasoning_effort"] = effort
         return payload
 
-    def _current_effort(self) -> str | None:
-        adaptations = self._adaptations
+    def _adaptations_for(self, model: str) -> _Adaptations:
+        with self._lock:
+            return self._adaptations.setdefault(model, _Adaptations())
+
+    def _current_effort(self, adaptations: _Adaptations) -> str | None:
         if adaptations.drops_reasoning or not self.reasoning_effort or self.reasoning_effort == "default":
             return None
         efforts = _efforts_from(self.reasoning_effort)
@@ -69,19 +103,21 @@ class ChatTransport:
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             return json.loads(response.read())["choices"][0]["message"]["content"] or ""
 
-    def _adapt_to(self, error_text: str) -> bool:
+    def _adapt_to(self, model: str, error_text: str, payload: dict[str, object]) -> bool:
         lowered = error_text.lower()
+        adaptations = self._adaptations_for(model)
         with self._lock:
-            adaptations = self._adaptations
             if "max_tokens" in lowered and "max_completion_tokens" in lowered and not adaptations.uses_completion_token_limit:
                 adaptations.uses_completion_token_limit = True
                 return True
             if "temperature" in lowered and not adaptations.drops_temperature:
                 adaptations.drops_temperature = True
                 return True
-            if ("reasoning" in lowered or "thinking" in lowered) and not adaptations.drops_reasoning:
+            mentions_reasoning = "reasoning" in lowered or "thinking" in lowered
+            is_vague_rejection = any(marker in lowered for marker in INVALID_ARGUMENT_MARKERS)
+            if "reasoning_effort" in payload and (mentions_reasoning or is_vague_rejection):
                 adaptations.effort_index += 1
-                adaptations.drops_reasoning = self._current_effort() is None
+                adaptations.drops_reasoning = self._current_effort(adaptations) is None
                 return True
         return False
 

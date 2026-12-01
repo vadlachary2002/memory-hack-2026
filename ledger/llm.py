@@ -7,6 +7,7 @@ import urllib.error
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .chat_transport import ModelsUnavailable
 from .constants import LlmPurpose
 from .store import LedgerStore
 from .text_utils import estimate_tokens
@@ -66,7 +67,7 @@ class LlmClient:
         except urllib.error.HTTPError as error:
             self.last_failure = f"http {error.code}"
             return None, error.code in NO_RETRY_STATUSES
-        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError) as error:
+        except (urllib.error.URLError, TimeoutError, OSError, KeyError, ValueError, ModelsUnavailable) as error:
             self.last_failure = type(error).__name__
             return None, False
         if not text:

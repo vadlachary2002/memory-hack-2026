@@ -27,7 +27,7 @@ class FakeProvider:
                 outer.payloads.append(payload)
                 error = _rejection(payload, rejected)
                 body = json.dumps({"error": {"message": error}} if error else {"choices": [{"message": {"content": "ok"}}]}).encode()
-                self.send_response(400 if error else 200)
+                self.send_response(503 if error == "OVERLOADED" else 400 if error else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -45,6 +45,10 @@ class FakeProvider:
 
 
 def _rejection(payload: dict[str, object], rejected: set[str]) -> str | None:
+    if f"overloaded:{payload['model']}" in rejected:
+        return "OVERLOADED"
+    if "vague:reasoning_effort" in rejected and "reasoning_effort" in payload:
+        return "Request contains an invalid argument."
     if "reasoning_effort:none" in rejected and payload.get("reasoning_effort") == "none":
         return "reasoning_effort 'none' is not supported by this model; thinking cannot be disabled."
     if "max_tokens" in rejected and "max_tokens" in payload:
@@ -82,6 +86,17 @@ class ChatTransportTest(unittest.TestCase):
         self.assertEqual(transport([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
         self.assertEqual(provider.payloads[0]["reasoning_effort"], "none")
         self.assertEqual(provider.payloads[-1]["reasoning_effort"], "minimal")
+
+    def test_vague_invalid_argument_drops_the_thinking_setting(self) -> None:
+        provider = self.provider({"vague:reasoning_effort"})
+        self.assertEqual(ChatTransport(provider.base_url, "test-key", "lite-model")([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
+        self.assertNotIn("reasoning_effort", provider.payloads[-1])
+
+    def test_an_overloaded_model_falls_back_to_the_next_one(self) -> None:
+        provider = self.provider({"overloaded:busy-model"})
+        transport = ChatTransport(provider.base_url, "test-key", "busy-model", fallback_models=["spare-model"])
+        self.assertEqual(transport([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
+        self.assertEqual([payload["model"] for payload in provider.payloads], ["busy-model", "busy-model", "spare-model"])
 
 
 if __name__ == "__main__":
