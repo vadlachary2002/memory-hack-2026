@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 
-TABLE_NAMES = ("fact_vectors", "scrub_salt", "scrub_digests", "llm_calls", "deletions", "facts", "entities", "turns", "sessions")
+TABLE_NAMES = ("plans", "todos", "fact_vectors", "scrub_salt", "scrub_digests", "llm_calls", "deletions", "facts", "entities", "turns", "sessions")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -69,6 +69,23 @@ CREATE TABLE IF NOT EXISTS scrub_salt (
 CREATE TABLE IF NOT EXISTS scrub_digests (
     digest TEXT PRIMARY KEY,
     word_count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plans (
+    fact_id INTEGER PRIMARY KEY REFERENCES facts(id),
+    title TEXT NOT NULL,
+    starts_at TEXT,
+    people_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    status_fact_id INTEGER REFERENCES facts(id)
+);
+
+CREATE TABLE IF NOT EXISTS todos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fact_id INTEGER NOT NULL REFERENCES facts(id),
+    text TEXT NOT NULL,
+    status TEXT NOT NULL,
+    done_by_fact_id INTEGER REFERENCES facts(id)
 );
 
 CREATE TABLE IF NOT EXISTS fact_vectors (

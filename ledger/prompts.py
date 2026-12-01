@@ -63,6 +63,7 @@ ANSWER_SYSTEM_PROMPT = (
     "Example: Q: Am I allergic to anything? Fact: Kavya is allergic to peanuts. A: You haven't mentioned any allergy of your own, but your friend Kavya is allergic to peanuts.\n"
     "- Include the one or two supporting details from the facts (who, what, when, where) that make the answer complete, and one closely related detail that helps the user act on it: an idea they were considering for a to-do, or a guest's allergy or preference for a plan they are hosting. Take that detail only from the newest facts, and never repeat a to-do that a later fact shows is already done (for example tickets that were since booked).\n"
     "- Facts marked EARLIER VERSION were replaced by a newer fact. Answer from the newest fact unless the question asks about the past.\n"
+    "- Tags like [CANCELLED], [MOVED], [ALREADY HAPPENED], [DONE: ...] and [STILL OPEN: ...], and the Current state section, are computed from the facts: trust them. Never present a cancelled or past plan, or a done to-do, as still coming up. PERSON lines describe people the question or the plans involve; use them for helpful details such as allergies.\n"
     "- Facts show the date they were recorded. Work out relative dates (today, tomorrow, days left) from the Today line. "
     "Describe anything recorded before the Today date in the past tense (you dropped it, you booked it), and keep the user's own reasons in their words (for example boring).\n"
     "- Use people's names exactly as they are written in the facts. Never shorten a name, drop or guess a surname, or turn a handle into a different name; if a fact only has a first name or an @handle, use exactly that. When two people in the facts share a first name, use both full names so they cannot be confused.\n"
@@ -89,11 +90,12 @@ def build_forget_match_messages(request: str, sentences: list[str]) -> list[dict
     ]
 
 
-def build_answer_messages(question: str, today: str, fact_lines: list[str]) -> list[dict[str, str]]:
+def build_answer_messages(question: str, today: str, fact_lines: list[str], state_lines: list[str] | None = None) -> list[dict[str, str]]:
     facts = "\n".join(fact_lines)
+    state = f"Current state (computed from the facts):\n{chr(10).join(state_lines)}\n\n" if state_lines else ""
     return [
         {"role": "system", "content": ANSWER_SYSTEM_PROMPT},
-        {"role": "user", "content": f"Today: {today}\n\nFacts:\n{facts}\n\nQuestion: {question}"},
+        {"role": "user", "content": f"Today: {today}\n\n{state}Facts:\n{facts}\n\nQuestion: {question}"},
     ]
 
 
@@ -109,7 +111,7 @@ ACT_SYSTEM_PROMPT = (
     "Rules:\n"
     "- Look before you write: check the calendar, contacts or messages first when the request depends on them.\n"
     "- Use the REMEMBERED FACTS and STANDING RULES below. Facts about other people are not about the user.\n"
-    "- Never act on something that was cancelled or deleted. Tell the user instead.\n"
+    "- Never act on something that was cancelled or deleted. Tell the user instead. Tags like [CANCELLED], [ALREADY HAPPENED] and [DONE: ...] and the UPCOMING PLAN / OPEN TO-DO / PERSON lines are computed from the facts: trust them.\n"
     "- Obey standing rules. If a rule blocks sending now, schedule it (slack_schedule_message) for a suitable time or create a reminder, and say so.\n"
     "- Change existing events with calendar_update_event instead of creating duplicates.\n"
     "- Resolve names with contacts_lookup. If two people share a name, choose the one the remembered facts point to.\n"

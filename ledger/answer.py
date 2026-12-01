@@ -15,6 +15,7 @@ from .prompts import build_answer_messages, build_classify_messages
 from .names import expand_short_names
 from .query import QueryPlan, parse_question
 from .scrub import scrub_text, topic_digests
+from .views import VIEW_TOKEN_BUDGET, context_views
 from .recall import RecalledFact, Recaller, RecallResult
 from .store import LedgerStore
 from .persist import topic_tokens
@@ -58,10 +59,10 @@ class Answerer:
         trace.append({"step": "recall", "intent": plan.intent.value, "facts": [fact.row["id"] for fact in recalled.facts]})
         if not recalled.has_signal or not recalled.facts:
             return self._abstain(trace, "no matching facts", question)
-        return self._answer_from_facts(question, recalled, budget, session_id, trace)
+        return self._answer_from_facts(plan, recalled, budget, session_id, trace)
 
     def _recall(self, plan: QueryPlan, budget: CallBudget) -> RecallResult:
-        token_budget = ANSWER_INPUT_TOKEN_BUDGET - ANSWER_PROMPT_TOKEN_RESERVE - budget.input_tokens_used
+        token_budget = ANSWER_INPUT_TOKEN_BUDGET - ANSWER_PROMPT_TOKEN_RESERVE - VIEW_TOKEN_BUDGET - budget.input_tokens_used
         return self.recaller.recall(plan, max(token_budget, 0))
 
     def _enrich_plan_with_classifier(
@@ -98,10 +99,13 @@ class Answerer:
         return domains
 
     def _answer_from_facts(
-        self, question: str, recalled: RecallResult, budget: CallBudget, session_id: int, trace: list[dict[str, object]]
+        self, plan: QueryPlan, recalled: RecallResult, budget: CallBudget, session_id: int, trace: list[dict[str, object]]
     ) -> dict[str, object]:
+        question = plan.question
         today = (self.store.latest_session_time() or "")[:DATE_PREFIX_LENGTH]
-        messages = build_answer_messages(question, today, recalled.lines)
+        recalled_ids = [int(fact.row["id"]) for fact in recalled.facts]
+        state_lines = context_views(self.store, plan.intent, plan.entity_ids, recalled_ids)
+        messages = build_answer_messages(question, today, recalled.lines, state_lines)
         reply = self.llm.complete(LlmPurpose.ANSWER, messages, budget, session_id, max_tokens=ANSWER_MAX_TOKENS, max_retries=ANSWER_MODEL_RETRIES)
         if reply is None:
             trace.append({"step": "answer", "mode": "offline-fallback"})

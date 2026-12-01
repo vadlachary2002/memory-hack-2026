@@ -272,6 +272,27 @@ class LedgerStore:
             ).fetchall()
             self.delete_fact_vectors([int(row["id"]) for row in touching])
 
+    def replace_state(self, plans: Iterable[tuple[int, str, str | None, str, str, int | None]], todos: Iterable[tuple[int, str, str, int | None]]) -> None:
+        with self.lock:
+            self.connection.execute("DELETE FROM plans")
+            self.connection.execute("DELETE FROM todos")
+            self.connection.executemany(
+                "INSERT INTO plans (fact_id, title, starts_at, people_json, status, status_fact_id) VALUES (?, ?, ?, ?, ?, ?)", list(plans)
+            )
+            self.connection.executemany("INSERT INTO todos (fact_id, text, status, done_by_fact_id) VALUES (?, ?, ?, ?)", list(todos))
+
+    def plans(self) -> list[sqlite3.Row]:
+        return list(self.connection.execute("SELECT * FROM plans ORDER BY starts_at IS NULL, starts_at, fact_id"))
+
+    def plan_for_fact(self, fact_id: int) -> sqlite3.Row | None:
+        return self.connection.execute("SELECT * FROM plans WHERE fact_id = ?", (fact_id,)).fetchone()
+
+    def todos(self) -> list[sqlite3.Row]:
+        return list(self.connection.execute("SELECT * FROM todos ORDER BY id"))
+
+    def todos_for_fact(self, fact_id: int) -> list[sqlite3.Row]:
+        return list(self.connection.execute("SELECT * FROM todos WHERE fact_id = ? ORDER BY id", (fact_id,)))
+
     def fact_vectors(self, fact_ids: Iterable[int]) -> dict[int, tuple[str, bytes]]:
         ids = list(fact_ids)
         if not ids:

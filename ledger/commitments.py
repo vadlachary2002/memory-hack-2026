@@ -44,6 +44,7 @@ START_OF_DAY = time(0, 0)
 ONE_DAY = timedelta(days=1)
 DEFAULT_EVENT_LENGTH = timedelta(hours=1)
 MAX_DAYS_IN_PAST = 60
+ISO_MINUTE_LENGTH = 16
 TravelSource = str | tuple[str, str | None]
 
 
@@ -83,6 +84,18 @@ def travel_plans(commitments: list[tuple[str, str | None]], fallback_year: int) 
         else:
             undated.append(text.strip())
     return TravelPlans(windows, unreadable, undated, busy)
+
+
+def plan_start(text: str, recorded_at: str | None) -> datetime | None:
+    """When a plan starts: an ISO timestamp if present, else the date and clock time named in the text."""
+    stamp = ISO_TIMESTAMP.search(text)
+    if stamp is not None:
+        return _reference(text[stamp.start() : stamp.start() + ISO_MINUTE_LENGTH])
+    reference = _reference(recorded_at)
+    if reference is None:
+        return None
+    window = _window_in(text, reference, reference.year)
+    return window.start if window else None
 
 
 def _busy_window(text: str, reference: datetime | None, fallback_year: int) -> TravelWindow | None:

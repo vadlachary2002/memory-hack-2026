@@ -12,6 +12,7 @@ from .llm import CallBudget, LlmClient
 from .persist import FactWriter
 from .llm_extract import extract_with_model
 from .screen import SCREEN_MIN_CHARS, screen_pasted_text
+from .state import rebuild_state
 from .store import LedgerStore
 from .taint import strip_tainted
 from .validate import Rejection, filter_candidates
@@ -48,6 +49,7 @@ class Ingestor:
             self._ingest_event(message, session_id)
         else:
             self._ingest_chat(message, session_id)
+        rebuild_state(self.store)
 
     def _ingest_chat(self, message: dict[str, object], session_id: int) -> None:
         budget = CallBudget(MESSAGE_MAX_CALLS, MESSAGE_MAX_INPUT_TOKENS)

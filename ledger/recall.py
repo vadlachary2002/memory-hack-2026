@@ -12,6 +12,7 @@ from .persist import decode_attr_key, topic_tokens
 from .query import QueryPlan
 from .store import LedgerStore
 from .text_utils import content_tokens, estimate_tokens, stem
+from .state import state_note
 from .vectors import SHARED_EMBEDDER, FactVectorIndex, TextEmbedder
 
 TOKEN_MATCH_WEIGHT = 3.0
@@ -212,7 +213,7 @@ class Recaller:
         label = kind if kind and kind != "attr" else row["predicate"]
         text = row["quote"] if row["predicate"] == Predicate.ATTRIBUTE.value else f'{row["object_text"]} (quote: {row["quote"]})'
         earlier = " [EARLIER VERSION, since replaced]" if fact.is_earlier else ""
-        return expand_short_names(self.store, f"#{row['id']} {date} {who} | {label}: {text}{earlier}")
+        return expand_short_names(self.store, f"#{row['id']} {date} {who} | {label}: {text}{earlier}{state_note(self.store, int(row['id']))}")
 
 
 def _normalised(scores: dict[int, float]) -> dict[int, float]:

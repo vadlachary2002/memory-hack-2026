@@ -22,6 +22,7 @@ from .outgoing import OutgoingCall, OutgoingContext, check_outgoing
 from .scrub import scrub_text
 from .store import LedgerStore
 from .text_utils import estimate_tokens
+from .views import context_views
 
 ACT_MAX_CALLS = 12
 ACT_MAX_INPUT_TOKENS = 56_000
@@ -121,8 +122,10 @@ class Actor:
         if not catalog.tools_url or not catalog.load():
             run.trace.append({"step": "no-tools"})
             return {"reply": NO_PLAN_REPLY, "trace": run.trace}
-        fact_lines = self._remembered_fact_lines(request)
-        commitment_lines = self._commitment_lines() + [UNDATED_TRAVEL_NOTE.format(plan=plan) for plan in travel.undated]
+        request_plan = parse_question(request, self.store)
+        fact_lines = self.recaller.recall(request_plan, FACT_TOKEN_BUDGET, audience=frozenset(name_tokens(request))).lines
+        state_lines = context_views(self.store, request_plan.intent, request_plan.entity_ids, [])
+        commitment_lines = self._commitment_lines() + [UNDATED_TRAVEL_NOTE.format(plan=plan) for plan in travel.undated] + state_lines
         budget = CallBudget(ACT_MAX_CALLS, ACT_MAX_INPUT_TOKENS)
         return self._loop(run, catalog, budget, now, fact_lines, rule_lines, commitment_lines)
 
@@ -210,10 +213,6 @@ class Actor:
             run.seen_writes.add(signature)
             run.seen_reads.clear()
             run.writes_done.append(_describe_write(name, args))
-
-    def _remembered_fact_lines(self, request: str) -> list[str]:
-        plan = parse_question(request, self.store)
-        return self.recaller.recall(plan, FACT_TOKEN_BUDGET, audience=frozenset(name_tokens(request))).lines
 
     def _standing_rule_lines(self) -> list[str]:
         rules: list[str] = []
