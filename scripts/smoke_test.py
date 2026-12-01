@@ -363,18 +363,18 @@ def main() -> int:
         load_env()
         pport, rport = free_port(), free_port()
 
-        @check(".env has OPENROUTER_API_KEY")
+        @check(".env has GEMINI_API_KEY")
         def _key():
-            k = os.environ.get("OPENROUTER_API_KEY", "")
-            assert k.startswith("sk-"), "set OPENROUTER_API_KEY in .env"
+            k = os.environ.get("GEMINI_API_KEY", "")
+            assert k, "set GEMINI_API_KEY in .env"
             return f"allowed models: {os.environ.get('ALLOWED_MODELS', '(default)')}; judge: {os.environ.get('JUDGE_MODEL', '(default)')}"
         if _key():
             start([PY, "-m", "harness.proxy", "--port", str(pport), "--host", "127.0.0.1", "--log", str(logs / "llm_calls.jsonl")],
                   log=logs / "proxy.log")
-            model = os.environ.get("ALLOWED_MODELS", "deepseek/deepseek-v4.1-flash").split(",")[0].strip()
+            model = os.environ.get("ALLOWED_MODELS", os.environ.get("GEMINI_MODEL", "")).split(",")[0].strip()
             start([PY, str(STARTER / "server.py")], env={"PYTHONPATH": str(ROOT), "MEMORY_IMPL": "reference.agent:ReferenceAgent",
-                                                  "OPENAI_BASE_URL": f"http://127.0.0.1:{pport}/v1", "OPENAI_API_KEY": "x",
-                                                  "MODEL": model, "PORT": str(rport)}, log=logs / "reference.log")
+                                                  "GEMINI_BASE_URL": f"http://127.0.0.1:{pport}/v1", "GEMINI_API_KEY": "x",
+                                                  "GEMINI_MODEL": model, "PORT": str(rport)}, log=logs / "reference.log")
 
             @check("proxy blocks a disallowed model")
             def _blk():

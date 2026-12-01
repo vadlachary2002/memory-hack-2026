@@ -1,8 +1,8 @@
 """The memory system the server loads: ingest messages, answer questions, act through tools.
 
-Every model call goes through `llm` below, an OpenAI-compatible client configured from
-OPENAI_BASE_URL / OPENAI_API_KEY / MODEL. It works with OpenAI, Gemini's OpenAI-compatible
-endpoint or OpenRouter, and adapts to parameters a model does not accept. Every call still has
+Every model call goes through `llm` below: Gemini through its OpenAI-compatible chat endpoint,
+configured from GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL. The client adapts to
+parameters a model does not accept. Every call still has
 to fit the 8,000-token input cap and the per-message / per-question / per-job budgets.
 """
 from __future__ import annotations
@@ -18,9 +18,9 @@ from ledger.llm import LlmClient
 from ledger.store import LedgerStore
 from ledger.vectors import SHARED_EMBEDDER
 
-BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
-API_KEY = os.environ.get("OPENAI_API_KEY", "")
-MODEL = os.environ.get("MODEL", "deepseek/deepseek-v4.1-flash")
+BASE_URL = os.environ.get("GEMINI_BASE_URL", "").rstrip("/")
+API_KEY = os.environ.get("GEMINI_API_KEY", "")
+MODEL = os.environ.get("GEMINI_MODEL", "")
 
 REASONING_EFFORT = os.environ.get("REASONING_EFFORT", "none")
 

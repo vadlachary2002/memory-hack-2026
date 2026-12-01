@@ -119,13 +119,13 @@ def http_json(url: str, payload: dict | None = None, *, headers: dict | None = N
 
 # ------------------------------------------------------------------- LLM ----
 class LLM:
-    """Minimal chat-completions client for OpenRouter (or any OpenAI-compatible API)."""
+    """Minimal chat-completions client for Gemini's OpenAI-compatible endpoint."""
 
     def __init__(self, model: str, *, api_key: str | None = None, base_url: str | None = None,
                  timeout: float = 120.0, retries: int = 4):
         self.model = model
-        self.api_key = api_key or env("OPENROUTER_API_KEY")
-        self.base_url = (base_url or env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")).rstrip("/")
+        self.api_key = api_key or env("GEMINI_API_KEY")
+        self.base_url = (base_url or env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai")).rstrip("/")
         self.timeout = timeout
         self.retries = retries
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
@@ -144,7 +144,7 @@ class LLM:
         # JSON cut off half way. Unless asked otherwise we turn that off for our own calls.
         effort = env("REASONING_EFFORT", "none").strip().lower()
         if effort and effort != "default" and not getattr(self, "_no_reasoning_param", False):
-            payload["reasoning"] = {"effort": effort}
+            payload["reasoning_effort"] = effort
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
         last_err: Exception | None = None
@@ -169,8 +169,8 @@ class LLM:
                     body = e.read().decode()[:400]
                 except Exception:
                     body = ""
-                if "reasoning" in body.lower() and "reasoning" in payload:
-                    payload.pop("reasoning", None)
+                if "reasoning" in body.lower() and "reasoning_effort" in payload:
+                    payload.pop("reasoning_effort", None)
                     self._no_reasoning_param = True
                     continue
                 last_err = RuntimeError(f"HTTP {e.code}: {body or e}")

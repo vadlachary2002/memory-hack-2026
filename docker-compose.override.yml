@@ -1,0 +1,9 @@
+# Merged automatically by `docker compose up` on top of the kit's docker-compose.yml (which we
+# don't edit). It passes the Gemini settings from .env into the memory container.
+services:
+  memory:
+    environment:
+      - GEMINI_BASE_URL=${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta/openai}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-}
+      - REASONING_EFFORT=${REASONING_EFFORT:-none}

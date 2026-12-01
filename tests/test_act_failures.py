@@ -117,10 +117,10 @@ class ReasoningOffTest(unittest.TestCase):
             sent.append(json.loads(request.data))
             return FakeResponse()
 
-        transport = ChatTransport("https://openrouter.ai/api/v1", "test-key", "some-model")
+        transport = ChatTransport("https://gemini.test/v1beta/openai", "test-key", "some-model")
         with mock.patch("ledger.chat_transport.urllib.request.urlopen", fake_urlopen):
             self.assertEqual(transport([{"role": "user", "content": "x"}], max_tokens=10), "hi")
-        self.assertEqual(sent[0]["reasoning"], {"effort": "none"})
+        self.assertEqual(sent[0]["reasoning_effort"], "none")
 
 
 class PlanParsingTest(ActRig):

@@ -12,8 +12,9 @@ The rules below are about what the finished system does at runtime.
   Databases, vector indexes, embedding/reranking models, BM25 and agent frameworks for the tool
   loop are fine.
 - Every LLM call the system makes goes through the one client in memory.py, configured only by
-  OPENAI_BASE_URL / OPENAI_API_KEY / MODEL (any OpenAI-compatible provider: Gemini, OpenAI,
-  OpenRouter). No hard-coded keys, endpoints or model names in code.
+  GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL (Gemini's OpenAI-compatible endpoint; the
+  compose override passes them into the container). No hard-coded keys, endpoints or model
+  names in the system's code.
 - Keep the HTTP contract in SPEC.md (/health, /reset, /message, /answer, /act).
 - The system must run offline under `docker compose up` (only the LLM proxy and the mock
   world are reachable). Download embedding/reranker models in `build.sh`, which the fixed

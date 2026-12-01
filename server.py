@@ -17,7 +17,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Local convenience: read KEY=VALUE lines from .env (never overrides variables already set,
-# so the evaluation's OPENAI_BASE_URL always wins). .env is git-ignored - never commit it.
+# so variables set by docker compose always win). .env is git-ignored - never commit it.
 if os.path.exists(".env"):
     for _line in open(".env", encoding="utf-8"):
         _k, _sep, _v = _line.strip().partition("=")

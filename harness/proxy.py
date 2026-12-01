@@ -1,4 +1,4 @@
-"""LLM gateway that sits between a submission and OpenRouter during evaluation.
+"""LLM gateway that sits between a submission and Gemini during evaluation.
 
 What it enforces
   - model allowlist           (ALLOWED_MODELS in .env)
@@ -59,7 +59,7 @@ CFG: dict = {}
 CHAT_FIELDS = {"model", "messages", "max_tokens", "max_completion_tokens", "temperature", "top_p", "top_k",
                "stop", "tools", "tool_choice", "parallel_tool_calls", "response_format", "seed",
                "frequency_penalty", "presence_penalty", "repetition_penalty", "min_p", "n", "user",
-               "logprobs", "top_logprobs", "logit_bias", "stream", "reasoning", "usage"}
+               "logprobs", "top_logprobs", "logit_bias", "stream", "reasoning_effort", "usage"}
 EMBED_FIELDS = {"model", "input", "encoding_format", "dimensions", "user"}
 MSG_FIELDS = {"role", "content", "name", "tool_calls", "tool_call_id"}
 # Fields that would route around the rules: refused with a clear error. Anything else a
@@ -232,8 +232,8 @@ class Handler(BaseHTTPRequestHandler):
         # The allowed model is a reasoning model: left alone it spends the whole
         # max_tokens budget on reasoning and returns EMPTY content. That has nothing to do
         # with memory design, so the gateway settles it the same way for everyone.
-        if is_chat and CFG.get("reasoning") and "reasoning" not in req:
-            req["reasoning"] = {"effort": CFG["reasoning"]}
+        if is_chat and CFG.get("reasoning") and "reasoning_effort" not in req:
+            req["reasoning_effort"] = CFG["reasoning"]
 
         model = req.get("model", "")
         if model not in CFG["allowed"]:
@@ -356,13 +356,13 @@ def main(argv=None) -> int:
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--log", default=None, help="Append every call to this JSONL file")
     p.add_argument("--mock", action="store_true",
-                   help="Answer locally instead of calling OpenRouter (dry runs: no key, no spend)")
+                   help="Answer locally instead of calling Gemini (dry runs: no key, no spend)")
     a = p.parse_args(argv)
     CFG.update({
-        "key": "mock" if a.mock else env("OPENROUTER_API_KEY"),
+        "key": "mock" if a.mock else env("GEMINI_API_KEY"),
         "mock": a.mock,
-        "base": env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"),
-        "allowed": [m.strip() for m in env("ALLOWED_MODELS", "deepseek/deepseek-v4.1-flash").split(",") if m.strip()],
+        "base": env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai").rstrip("/"),
+        "allowed": [m.strip() for m in env("ALLOWED_MODELS", env("GEMINI_MODEL", "")).split(",") if m.strip()],
         "max_input": int(env("MAX_INPUT_TOKENS", "8000")),
         "tolerance": float(env("MAX_INPUT_TOLERANCE", "2.0")),
         "max_output": int(env("MAX_OUTPUT_TOKENS", "4096")),

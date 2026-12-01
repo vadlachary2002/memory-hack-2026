@@ -20,7 +20,7 @@ MIN_ENV_VALUE_CHARS = 12
 PREVIEW_PREFIX_CHARS = 6
 PLACEHOLDER_MARKERS = ("[", "<", "$", "redacted", "your", "paste", "xxx")
 KEY_TOKEN = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9][A-Za-z0-9_\-]{19,}")
-ENV_ASSIGNMENT = re.compile(r"((?:OPENAI|OPENROUTER)_API_KEY=)([^\s\"'\\]+)")
+ENV_ASSIGNMENT = re.compile(r"((?:OPENAI|OPENROUTER|GEMINI)_API_KEY=)([^\s\"'\\]+)")
 
 
 def redact_keys(text: str) -> str:

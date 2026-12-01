@@ -6,7 +6,6 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-OPENROUTER_HOST_MARKER = "openrouter.ai"
 REQUEST_TIMEOUT_SECONDS = 60
 MAX_PARAMETER_ADAPTATIONS = 6
 REASONING_EFFORT_FALLBACKS = ("none", "minimal", "low")
@@ -23,7 +22,7 @@ class _Adaptations:
 
 @dataclass
 class ChatTransport:
-    """OpenAI-compatible chat completions (OpenAI, Gemini, OpenRouter) that adapt to what a model accepts."""
+    """Gemini chat completions over its OpenAI-compatible endpoint, adapting to what a model accepts."""
 
     base_url: str
     api_key: str
@@ -49,9 +48,7 @@ class ChatTransport:
         if not adaptations.drops_temperature:
             payload["temperature"] = temperature
         effort = self._current_effort()
-        if effort is not None and OPENROUTER_HOST_MARKER in self.base_url:
-            payload["reasoning"] = {"effort": effort}
-        elif effort is not None:
+        if effort is not None:
             payload["reasoning_effort"] = effort
         return payload
 
