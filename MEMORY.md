@@ -45,3 +45,14 @@ The real LLM judge never finished locally (a reasoning judge model plus harness 
 - Contact rules now cover weekends, weekdays, named days, "before 10 am" and number words ("after nine"), and a new calendar event that overlaps a known appointment (one hour from its time) is blocked as a double booking.
 - A pronoun after a named person ("My manager is Nikhil. He likes early standups.") attaches to that person, and the previous user message is passed to extraction so a revert ("go back to the old one") has something to point at.
 - Questions about meeting up also match coffee, dinner, lunch, drinks and catch-up wording; "what is important" answers lead with what the user flagged, with its flight and gift to-dos.
+
+## After the hackathon: the hybrid version (branch develop)
+The submission is commit adac74f on main. On develop the ledger stays the source of truth and gains the parts that were missing:
+- Search is hybrid. BM25 ranks shared words by rarity; a local embedding model (bge-base, downloaded in build.sh, vectors kept in the same SQLite file) finds facts phrased differently from the question by cosine similarity; a time window from the question ("this week", "Saturday", "on the 14th") boosts plans on those days. These scores add to the original entity, predicate and kind rules.
+- State tables, rebuilt from the facts after every message and never patched: plans (start time, people, status planned / cancelled / moved / past) and todos (one row per action, open or done; "booked my flight" closes "book tickets"). A forget clears them because they are rebuilt from what is left.
+- Views for prompts: open loops (upcoming plans and open to-dos) for planning questions, and a person card for each person the question or its plans involve (roles, handles, allergies, preferences): a one-step walk over the people graph.
+- Recalled lines carry their state ([CANCELLED], [ALREADY HAPPENED], [DONE: ...], [STILL OPEN: ...]) so the answer cannot present a cancelled dinner as coming up.
+- Episodic log of the assistant's own writes: each sent message, booking or reminder becomes an assistant turn plus an agent_action fact, searchable and erasable like any other fact.
+- Forgetting also deletes the fact's vector; forgotten single words come only from the forgotten value, numbers, codes and proper nouns (so "I've" or "looking" no longer block messages); a question about a forgotten topic is told so, from salted digests of the forget request's words.
+- One model call per answer: meaning search replaces the classify call. Small talk skips extraction. A blocked action stops after three tries.
+- The model is Gemini through its OpenAI-compatible endpoint (GEMINI_BASE_URL / GEMINI_API_KEY / GEMINI_MODEL, with GEMINI_FALLBACK_MODELS for overload); the client adapts to parameters a model rejects.
