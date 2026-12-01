@@ -21,6 +21,7 @@ from .account_guard import check_account_numbers
 from .outgoing import OutgoingCall, OutgoingContext, check_outgoing
 from .scrub import scrub_text
 from .store import LedgerStore
+from .agent_log import record_action
 from .text_utils import estimate_tokens
 from .views import context_views
 
@@ -210,6 +211,7 @@ class Actor:
         run.trace.append({"step": "tool", "tool": name, "args": args, "ok": succeeded})
         run.steps.append((f"{name}({json.dumps(args, ensure_ascii=False)})", result, succeeded))
         if name in WRITE_TOOLS and succeeded:
+            record_action(self.store, name, args)
             run.seen_writes.add(signature)
             run.seen_reads.clear()
             run.writes_done.append(_describe_write(name, args))

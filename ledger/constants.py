@@ -121,6 +121,7 @@ class AttrKind(StrEnum):
     EMAIL = "email"
     CANCELLATION = "cancellation"
     IMPORTANT = "important"
+    AGENT_ACTION = "agent_action"
 
 
 class QueryIntent(StrEnum):

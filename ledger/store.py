@@ -59,6 +59,10 @@ class LedgerStore:
         row = self.connection.execute("SELECT MAX(id) AS id FROM sessions").fetchone()
         return int(row["id"] or 0)
 
+    def next_turn_index(self, session_id: int) -> int:
+        row = self.connection.execute("SELECT MAX(idx) AS idx FROM turns WHERE session_idx = ?", (session_id,)).fetchone()
+        return 0 if row["idx"] is None else int(row["idx"]) + 1
+
     def add_turn(self, session_id: int, index: int, role: str, text: str) -> int:
         with self.lock:
             cursor = self.connection.execute(
