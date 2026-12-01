@@ -33,6 +33,10 @@ class ModelsUnavailable(RuntimeError):
     """Every configured model was overloaded, rate-limited or timed out."""
 
 
+class FilteredReply(RuntimeError):
+    """The model stopped for a non-normal reason and wrote nothing."""
+
+
 @dataclass
 class ChatTransport:
     """Gemini chat completions over its OpenAI-compatible endpoint, adapting to what each model accepts."""
@@ -57,7 +61,7 @@ class ChatTransport:
                     if error.code not in OVERLOAD_STATUSES:
                         raise
                     last_error = error
-                except (TimeoutError, socket.timeout, urllib.error.URLError) as error:
+                except (TimeoutError, socket.timeout, urllib.error.URLError, FilteredReply) as error:
                     last_error = error
                     break
         raise ModelsUnavailable(f"no model answered: {last_error}")
@@ -70,7 +74,9 @@ class ChatTransport:
         if not content and finish_reason == LENGTH_FINISH:
             content, _ = self._accepted_call(model, messages, max_tokens + THINKING_HEADROOM_TOKENS, temperature)
         elif not content and finish_reason not in NORMAL_FINISHES and self._stop_sending_effort(model):
-            content, _ = self._accepted_call(model, messages, max_tokens, temperature)
+            content, finish_reason = self._accepted_call(model, messages, max_tokens, temperature)
+        if not content and finish_reason not in NORMAL_FINISHES:
+            raise FilteredReply(f"{model} stopped with {finish_reason}")
         return content
 
     def _stop_sending_effort(self, model: str) -> bool:

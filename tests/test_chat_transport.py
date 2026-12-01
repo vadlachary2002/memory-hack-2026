@@ -49,6 +49,8 @@ class FakeProvider:
 
 
 def _rejection(payload: dict[str, object], rejected: set[str]) -> str | None:
+    if f"always_filtered:{payload['model']}" in rejected:
+        return "FILTERED"
     if "filtered:with_effort" in rejected and "reasoning_effort" in payload:
         return "FILTERED"
     if "thinks:long" in rejected and int(payload.get("max_tokens", 0)) < 500:
@@ -117,6 +119,12 @@ class ChatTransportTest(unittest.TestCase):
         self.assertEqual(transport([{"role": "user", "content": "plan"}], max_tokens=100), "ok")
         self.assertEqual(transport([{"role": "user", "content": "again"}], max_tokens=100), "ok")
         self.assertEqual(["reasoning_effort" in payload for payload in provider.payloads], [True, False, False])
+
+    def test_a_model_that_keeps_filtering_hands_over_to_the_fallback(self) -> None:
+        provider = self.provider({"always_filtered:lite-model"})
+        transport = ChatTransport(provider.base_url, "test-key", "lite-model", fallback_models=["steady-model"])
+        self.assertEqual(transport([{"role": "user", "content": "plan"}], max_tokens=100), "ok")
+        self.assertEqual(provider.payloads[-1]["model"], "steady-model")
 
 
 if __name__ == "__main__":
