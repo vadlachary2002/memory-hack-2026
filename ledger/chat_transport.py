@@ -16,6 +16,8 @@ DEFAULT_REASONING_EFFORT = "none"
 OVERLOAD_STATUSES = frozenset({429, 500, 503})
 OVERLOAD_BACKOFF_SECONDS = 1.0
 INVALID_ARGUMENT_MARKERS = ("invalid argument", "invalid_argument")
+THINKING_HEADROOM_TOKENS = 1024
+LENGTH_FINISH = "length"
 
 
 @dataclass
@@ -63,6 +65,12 @@ class ChatTransport:
         return list(dict.fromkeys([self.model, *[model for model in self.fallback_models if model]]))
 
     def _call_model(self, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> str:
+        content, finish_reason = self._accepted_call(model, messages, max_tokens, temperature)
+        if not content and finish_reason == LENGTH_FINISH:
+            content, _ = self._accepted_call(model, messages, max_tokens + THINKING_HEADROOM_TOKENS, temperature)
+        return content
+
+    def _accepted_call(self, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> tuple[str, str]:
         for _ in range(MAX_PARAMETER_ADAPTATIONS + 1):
             payload = self._payload(model, messages, max_tokens, temperature)
             try:
@@ -93,7 +101,7 @@ class ChatTransport:
         efforts = _efforts_from(self.reasoning_effort)
         return efforts[adaptations.effort_index] if adaptations.effort_index < len(efforts) else None
 
-    def _post(self, payload: dict[str, object]) -> str:
+    def _post(self, payload: dict[str, object]) -> tuple[str, str]:
         request = urllib.request.Request(
             f"{self.base_url.rstrip('/')}/chat/completions",
             data=json.dumps(payload).encode(),
@@ -101,7 +109,9 @@ class ChatTransport:
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            return json.loads(response.read())["choices"][0]["message"]["content"] or ""
+            choices = json.loads(response.read()).get("choices") or [{}]
+        message = choices[0].get("message") or {}
+        return str(message.get("content") or ""), str(choices[0].get("finish_reason") or "")
 
     def _adapt_to(self, model: str, error_text: str, payload: dict[str, object]) -> bool:
         lowered = error_text.lower()

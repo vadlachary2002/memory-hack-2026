@@ -26,8 +26,11 @@ class FakeProvider:
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.payloads.append(payload)
                 error = _rejection(payload, rejected)
-                body = json.dumps({"error": {"message": error}} if error else {"choices": [{"message": {"content": "ok"}}]}).encode()
-                self.send_response(503 if error == "OVERLOADED" else 400 if error else 200)
+                if error == "LENGTH":
+                    body = json.dumps({"choices": [{"message": {"role": "assistant"}, "finish_reason": "length"}]}).encode()
+                else:
+                    body = json.dumps({"error": {"message": error}} if error else {"choices": [{"message": {"content": "ok"}}]}).encode()
+                self.send_response(503 if error == "OVERLOADED" else 400 if error and error != "LENGTH" else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -45,6 +48,8 @@ class FakeProvider:
 
 
 def _rejection(payload: dict[str, object], rejected: set[str]) -> str | None:
+    if "thinks:long" in rejected and int(payload.get("max_tokens", 0)) < 500:
+        return "LENGTH"
     if f"overloaded:{payload['model']}" in rejected:
         return "OVERLOADED"
     if "vague:reasoning_effort" in rejected and "reasoning_effort" in payload:
@@ -97,6 +102,11 @@ class ChatTransportTest(unittest.TestCase):
         transport = ChatTransport(provider.base_url, "test-key", "busy-model", fallback_models=["spare-model"])
         self.assertEqual(transport([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
         self.assertEqual([payload["model"] for payload in provider.payloads], ["busy-model", "busy-model", "spare-model"])
+
+    def test_a_reply_cut_off_while_thinking_is_retried_with_more_room(self) -> None:
+        provider = self.provider({"thinks:long"})
+        self.assertEqual(ChatTransport(provider.base_url, "test-key", "thinking-model")([{"role": "user", "content": "hi"}], max_tokens=100), "ok")
+        self.assertEqual([payload["max_tokens"] for payload in provider.payloads], [100, 1124])
 
 
 if __name__ == "__main__":
