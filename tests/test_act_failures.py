@@ -6,7 +6,7 @@ import unittest
 import urllib.error
 from unittest import mock
 
-import memory
+from ledger.chat_transport import ChatTransport
 from ledger.act import NOT_COMPLETED_REPLY
 from ledger.constants import LlmPurpose
 from ledger.llm import CallBudget
@@ -117,8 +117,9 @@ class ReasoningOffTest(unittest.TestCase):
             sent.append(json.loads(request.data))
             return FakeResponse()
 
-        with mock.patch("memory.urllib.request.urlopen", fake_urlopen):
-            self.assertEqual(memory.llm([{"role": "user", "content": "x"}], max_tokens=10), "hi")
+        transport = ChatTransport("https://openrouter.ai/api/v1", "test-key", "some-model")
+        with mock.patch("ledger.chat_transport.urllib.request.urlopen", fake_urlopen):
+            self.assertEqual(transport([{"role": "user", "content": "x"}], max_tokens=10), "hi")
         self.assertEqual(sent[0]["reasoning"], {"effort": "none"})
 
 

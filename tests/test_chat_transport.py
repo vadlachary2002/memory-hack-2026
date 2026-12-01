@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from ledger.chat_transport import ChatTransport
+
+REASONING_MODEL_ERROR = "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."
+TEMPERATURE_ERROR = "Unsupported value: 'temperature' does not support 0.0 with this model."
+
+
+class FakeProvider:
+    """Chat-completions server that rejects some parameters the way strict providers do."""
+
+    def __init__(self, rejected: set[str]) -> None:
+        self.payloads: list[dict[str, object]] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                return
+
+            def do_POST(self) -> None:
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.payloads.append(payload)
+                error = _rejection(payload, rejected)
+                body = json.dumps({"error": {"message": error}} if error else {"choices": [{"message": {"content": "ok"}}]}).encode()
+                self.send_response(400 if error else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _rejection(payload: dict[str, object], rejected: set[str]) -> str | None:
+    if "reasoning_effort:none" in rejected and payload.get("reasoning_effort") == "none":
+        return "reasoning_effort 'none' is not supported by this model; thinking cannot be disabled."
+    if "max_tokens" in rejected and "max_tokens" in payload:
+        return REASONING_MODEL_ERROR
+    if "temperature" in rejected and "temperature" in payload:
+        return TEMPERATURE_ERROR
+    return None
+
+
+class ChatTransportTest(unittest.TestCase):
+    def provider(self, rejected: set[str]) -> FakeProvider:
+        provider = FakeProvider(rejected)
+        self.addCleanup(provider.close)
+        return provider
+
+    def test_plain_openai_compatible_call(self) -> None:
+        provider = self.provider(set())
+        reply = ChatTransport(provider.base_url, "test-key", "small-model")([{"role": "user", "content": "hi"}], max_tokens=20)
+        self.assertEqual(reply, "ok")
+        self.assertNotIn("reasoning", provider.payloads[0])
+
+    def test_reasoning_model_limits_are_adapted_once(self) -> None:
+        provider = self.provider({"max_tokens", "temperature"})
+        transport = ChatTransport(provider.base_url, "test-key", "reasoning-model")
+        self.assertEqual(transport([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
+        self.assertEqual(transport([{"role": "user", "content": "again"}], max_tokens=20), "ok")
+        last = provider.payloads[-1]
+        self.assertEqual(last.get("max_completion_tokens"), 20)
+        self.assertNotIn("temperature", last)
+        self.assertEqual(len(provider.payloads), 4)
+
+    def test_thinking_that_cannot_be_switched_off_steps_down_to_minimal(self) -> None:
+        provider = self.provider({"reasoning_effort:none"})
+        transport = ChatTransport(provider.base_url, "test-key", "pro-model")
+        self.assertEqual(transport([{"role": "user", "content": "hi"}], max_tokens=20), "ok")
+        self.assertEqual(provider.payloads[0]["reasoning_effort"], "none")
+        self.assertEqual(provider.payloads[-1]["reasoning_effort"], "minimal")
+
+
+if __name__ == "__main__":
+    unittest.main()
