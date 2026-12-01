@@ -12,7 +12,7 @@ from .persist import decode_attr_key, topic_tokens
 from .query import QueryPlan
 from .store import LedgerStore
 from .text_utils import content_tokens, estimate_tokens, stem
-from .state import state_note
+from .state import PlanStatus, state_note
 from .vectors import SHARED_EMBEDDER, FactVectorIndex, TextEmbedder
 
 TOKEN_MATCH_WEIGHT = 3.0
@@ -41,6 +41,8 @@ SEMANTIC_WINDOW = 0.08
 SEMANTIC_ADMIT_FLOOR = 0.55
 SEMANTIC_SIGNAL_FLOOR = 0.6
 SEMANTIC_TOP_K = 6
+TIME_MATCH_WEIGHT = 3.0
+DATE_PREFIX = 10
 
 
 @dataclass(frozen=True)
@@ -93,19 +95,30 @@ class Recaller:
         newest_id = max((int(fact["id"]) for fact in live_facts), default=1)
         fact_texts = {int(fact["id"]): self._searchable_text(fact) for fact in live_facts}
         signals = self._retrieval_signals(plan, fact_texts)
+        in_window = self._plans_in_window(plan)
         scored: list[RecalledFact] = []
-        has_rule_signal = False
+        has_rule_signal = bool(in_window)
         for fact in live_facts:
             fact_id = int(fact["id"])
             rule_score = self._signal_score(fact, plan, fact_texts[fact_id])
             has_rule_signal = has_rule_signal or rule_score > 0
-            if rule_score <= 0 and fact_id not in signals.semantic_admits:
+            time_bonus = TIME_MATCH_WEIGHT if fact_id in in_window else 0.0
+            if rule_score <= 0 and fact_id not in signals.semantic_admits and not time_bonus:
                 continue
-            hybrid_score = rule_score + BM25_WEIGHT * signals.bm25.get(fact_id, 0.0) + SEMANTIC_WEIGHT * signals.semantic.get(fact_id, 0.0)
+            hybrid_score = rule_score + time_bonus + BM25_WEIGHT * signals.bm25.get(fact_id, 0.0) + SEMANTIC_WEIGHT * signals.semantic.get(fact_id, 0.0)
             tier_bonus = TIER_WEIGHT.get(fact["tier"], 0.0)
             recency_bonus = RECENCY_WEIGHT * fact_id / newest_id
             scored.append(RecalledFact(row=fact, score=hybrid_score + tier_bonus + recency_bonus))
         return scored, has_rule_signal or bool(signals.semantic_signals), signals.used_semantic_search
+
+    def _plans_in_window(self, plan: QueryPlan) -> set[int]:
+        if plan.days is None:
+            return set()
+        first, last = (day.isoformat() for day in plan.days)
+        return {
+            int(row["fact_id"]) for row in self.store.plans()
+            if row["status"] == PlanStatus.PLANNED.value and row["starts_at"] and first <= row["starts_at"][:DATE_PREFIX] <= last
+        }
 
     def _searchable_text(self, fact: sqlite3.Row) -> str:
         _, key = decode_attr_key(fact["attr_key"])

@@ -65,6 +65,15 @@ class StateTablesTest(unittest.TestCase):
         rebuild_state(self.rig.store)
         self.assertEqual(self.rig.store.plans(), [])
 
+    def test_a_question_about_a_day_finds_the_plan_on_that_day(self) -> None:
+        recalled = Recaller(self.rig.store).recall(parse_question("What do I have on Saturday?", self.rig.store), 3000)
+        self.assertTrue(recalled.has_signal)
+        self.assertTrue(any("hosting Kavya" in line for line in recalled.lines))
+
+    def test_a_question_about_another_day_does_not_pull_it_in(self) -> None:
+        recalled = Recaller(self.rig.store).recall(parse_question("What do I have on Wednesday?", self.rig.store), 3000)
+        self.assertFalse(any("hosting Kavya" in line for line in recalled.lines))
+
 
 if __name__ == "__main__":
     unittest.main()

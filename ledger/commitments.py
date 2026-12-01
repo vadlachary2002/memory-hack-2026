@@ -31,6 +31,7 @@ TOMORROW = re.compile(r"(?i)\btomorrow\b")
 TODAY = re.compile(r"(?i)\b(?:today|tonight)\b")
 THIS_WEEKEND = re.compile(r"(?i)\bthis\s+weekend\b")
 NEXT_WEEK = re.compile(r"(?i)\bnext\s+week\b")
+THIS_WEEK = re.compile(r"(?i)\bthis\s+week\b")
 WEEKDAY_NEXT_WEEK = re.compile(rf"(?i)\b(?P<day>{WEEKDAY_PATTERN})\s+next\s+week\b")
 IN_DAYS = re.compile(r"(?i)\bin\s+(?P<count>\d{1,3})\s+days?\b")
 ORDINAL_DAY = re.compile(r"(?i)\b(?P<day>\d{1,2})(?:st|nd|rd|th)\b")
@@ -84,6 +85,17 @@ def travel_plans(commitments: list[tuple[str, str | None]], fallback_year: int) 
         else:
             undated.append(text.strip())
     return TravelPlans(windows, unreadable, undated, busy)
+
+
+def question_days(text: str, now: str | None) -> tuple[date, date] | None:
+    """The days a question is about ("this week", "Saturday", "on the 14th"), resolved against now."""
+    reference = _reference(now)
+    if reference is None:
+        return None
+    if THIS_WEEK.search(text):
+        today = reference.date()
+        return today, today + timedelta(days=DAYS_PER_WEEK - 1 - today.weekday())
+    return _days_in(text, reference, reference.year)
 
 
 def plan_start(text: str, recorded_at: str | None) -> datetime | None:

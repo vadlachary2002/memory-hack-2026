@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import date
 
+from .commitments import question_days
 from .constants import DOMAIN_KEYWORDS, Domain, Predicate, QueryIntent
 from .store import LedgerStore
 from .text_utils import content_tokens, stem
@@ -50,6 +52,7 @@ class QueryPlan:
     domains: set[Domain] = field(default_factory=set)
     predicates: set[Predicate] = field(default_factory=set)
     asks_about_messages: bool = False
+    days: tuple[date, date] | None = None
 
 
 def parse_question(question: str, store: LedgerStore) -> QueryPlan:
@@ -63,6 +66,7 @@ def parse_question(question: str, store: LedgerStore) -> QueryPlan:
     plan.domains = {domain for domain, words in DOMAIN_KEYWORDS.items() if raw_tokens.intersection(words)}
     plan.predicates = {predicate for predicate, words in PREDICATE_KEYWORDS.items() if raw_tokens.intersection(words)}
     plan.asks_about_messages = bool(MESSAGE_QUESTION.search(question))
+    plan.days = question_days(question, store.latest_session_time())
     return plan
 
 
