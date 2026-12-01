@@ -18,6 +18,7 @@ OVERLOAD_BACKOFF_SECONDS = 1.0
 INVALID_ARGUMENT_MARKERS = ("invalid argument", "invalid_argument")
 THINKING_HEADROOM_TOKENS = 1024
 LENGTH_FINISH = "length"
+NORMAL_FINISHES = frozenset({"stop", ""})
 
 
 @dataclass
@@ -68,7 +69,17 @@ class ChatTransport:
         content, finish_reason = self._accepted_call(model, messages, max_tokens, temperature)
         if not content and finish_reason == LENGTH_FINISH:
             content, _ = self._accepted_call(model, messages, max_tokens + THINKING_HEADROOM_TOKENS, temperature)
+        elif not content and finish_reason not in NORMAL_FINISHES and self._stop_sending_effort(model):
+            content, _ = self._accepted_call(model, messages, max_tokens, temperature)
         return content
+
+    def _stop_sending_effort(self, model: str) -> bool:
+        adaptations = self._adaptations_for(model)
+        with self._lock:
+            if adaptations.drops_reasoning or self._current_effort(adaptations) is None:
+                return False
+            adaptations.drops_reasoning = True
+            return True
 
     def _accepted_call(self, model: str, messages: list[dict[str, str]], max_tokens: int, temperature: float) -> tuple[str, str]:
         for _ in range(MAX_PARAMETER_ADAPTATIONS + 1):

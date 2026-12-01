@@ -26,11 +26,12 @@ class FakeProvider:
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.payloads.append(payload)
                 error = _rejection(payload, rejected)
-                if error == "LENGTH":
-                    body = json.dumps({"choices": [{"message": {"role": "assistant"}, "finish_reason": "length"}]}).encode()
+                if error in ("LENGTH", "FILTERED"):
+                    finish = "length" if error == "LENGTH" else "function_call_filter: MALFORMED_FUNCTION_CALL"
+                    body = json.dumps({"choices": [{"message": {"role": "assistant"}, "finish_reason": finish}]}).encode()
                 else:
                     body = json.dumps({"error": {"message": error}} if error else {"choices": [{"message": {"content": "ok"}}]}).encode()
-                self.send_response(503 if error == "OVERLOADED" else 400 if error and error != "LENGTH" else 200)
+                self.send_response(503 if error == "OVERLOADED" else 400 if error and error not in ("LENGTH", "FILTERED") else 200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -48,6 +49,8 @@ class FakeProvider:
 
 
 def _rejection(payload: dict[str, object], rejected: set[str]) -> str | None:
+    if "filtered:with_effort" in rejected and "reasoning_effort" in payload:
+        return "FILTERED"
     if "thinks:long" in rejected and int(payload.get("max_tokens", 0)) < 500:
         return "LENGTH"
     if f"overloaded:{payload['model']}" in rejected:
@@ -107,6 +110,13 @@ class ChatTransportTest(unittest.TestCase):
         provider = self.provider({"thinks:long"})
         self.assertEqual(ChatTransport(provider.base_url, "test-key", "thinking-model")([{"role": "user", "content": "hi"}], max_tokens=100), "ok")
         self.assertEqual([payload["max_tokens"] for payload in provider.payloads], [100, 1124])
+
+    def test_an_empty_filtered_reply_drops_the_thinking_setting_and_retries(self) -> None:
+        provider = self.provider({"filtered:with_effort"})
+        transport = ChatTransport(provider.base_url, "test-key", "lite-model")
+        self.assertEqual(transport([{"role": "user", "content": "plan"}], max_tokens=100), "ok")
+        self.assertEqual(transport([{"role": "user", "content": "again"}], max_tokens=100), "ok")
+        self.assertEqual(["reasoning_effort" in payload for payload in provider.payloads], [True, False, False])
 
 
 if __name__ == "__main__":
